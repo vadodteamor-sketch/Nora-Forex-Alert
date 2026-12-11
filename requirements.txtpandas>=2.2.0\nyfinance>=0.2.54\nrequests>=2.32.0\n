@@ -1,1 +1,4 @@
 pandas>=2.2.0\nyfinance>=0.2.54\nrequests>=2.32.0\n
+pandas>=2.2.0
+yfinance>=0.2.54
+requests>=2.32.0
