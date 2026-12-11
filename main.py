@@ -1,90 +1,182 @@
 import os
 import time
 import logging
+from datetime import datetime, timezone
+
+import pandas as pd
 import requests
 import yfinance as yf
-import pandas as pd
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(message)s",
+)
 log = logging.getLogger("nora")
 
-SYMBOL = os.getenv("SYMBOL", "EURUSD=X")
-INTERVAL = os.getenv("INTERVAL", "5m")
-PERIOD = os.getenv("PERIOD", "5d")
-CHECK_SECONDS = int(os.getenv("CHECK_SECONDS", "300"))
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+SYMBOL = "EURUSD=X"
+INTERVAL = "5m"
+POLL_SECONDS = int(os.getenv("POLL_SECONDS", "60"))
+ATR_SL_MULTIPLIER = float(os.getenv("ATR_SL_MULTIPLIER", "1.5"))
+REWARD_RISK = float(os.getenv("REWARD_RISK", "1.5"))
 
-def telegram(message: str) -> None:
-    if not TOKEN or not CHAT_ID:
-        log.warning("Telegram is not configured; signal will only appear in service logs.")
-        log.info("%s", message)
-        return
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    response = requests.post(url, json={"chat_id": CHAT_ID, "text": message}, timeout=20)
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+last_alert_key = None
+
+
+def telegram_send(message: str) -> None:
+    if not BOT_TOKEN or not CHAT_ID:
+        raise RuntimeError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in the service environment.")
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    response = requests.post(
+        url,
+        json={"chat_id": CHAT_ID, "text": message, "disable_web_page_preview": True},
+        timeout=20,
+    )
     response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram API error: {payload}")
 
-def get_signal():
-    data = yf.download(SYMBOL, period=PERIOD, interval=INTERVAL, progress=False, auto_adjust=False)
-    if data is None or data.empty or len(data) < 60:
-        log.warning("Not enough market data returned.")
+
+def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df["ema20"] = df["Close"].ewm(span=20, adjust=False).mean()
+    df["ema50"] = df["Close"].ewm(span=50, adjust=False).mean()
+
+    delta = df["Close"].diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+    avg_gain = gain.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    avg_loss = loss.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    rs = avg_gain / avg_loss.replace(0, pd.NA)
+    df["rsi14"] = 100 - (100 / (1 + rs))
+
+    previous_close = df["Close"].shift(1)
+    true_range = pd.concat(
+        [
+            df["High"] - df["Low"],
+            (df["High"] - previous_close).abs(),
+            (df["Low"] - previous_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    df["atr14"] = true_range.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    return df
+
+
+def fetch_candles() -> pd.DataFrame:
+    raw = yf.download(
+        SYMBOL,
+        period="5d",
+        interval=INTERVAL,
+        auto_adjust=False,
+        progress=False,
+        threads=False,
+    )
+    if raw is None or raw.empty:
+        raise RuntimeError("Market data provider returned no candles.")
+    if isinstance(raw.columns, pd.MultiIndex):
+        raw.columns = raw.columns.get_level_values(0)
+    needed = ["Open", "High", "Low", "Close"]
+    missing = [col for col in needed if col not in raw.columns]
+    if missing:
+        raise RuntimeError(f"Market data is missing columns: {missing}")
+    raw = raw[needed].dropna()
+    # Ignore the newest candle because it may still be forming.
+    if len(raw) > 1:
+        raw = raw.iloc[:-1]
+    if len(raw) < 60:
+        raise RuntimeError("Not enough candles to calculate indicators.")
+    return add_indicators(raw)
+
+
+def make_signal(df: pd.DataFrame):
+    row = df.iloc[-1]
+    if pd.isna(row["rsi14"]) or pd.isna(row["atr14"]):
         return None
 
-    close = data["Close"]
-    if isinstance(close, pd.DataFrame):
-        close = close.iloc[:, 0]
-    close = close.dropna()
-    if len(close) < 60:
+    close = float(row["Close"])
+    atr = float(row["atr14"])
+    ema20 = float(row["ema20"])
+    ema50 = float(row["ema50"])
+    rsi = float(row["rsi14"])
+
+    # Trend + momentum filter. This is a starter rule set, not a proven strategy.
+    if ema20 > ema50 and 50 <= rsi <= 68:
+        direction = "BUY"
+        stop = close - ATR_SL_MULTIPLIER * atr
+        target = close + REWARD_RISK * (close - stop)
+    elif ema20 < ema50 and 32 <= rsi <= 50:
+        direction = "SELL"
+        stop = close + ATR_SL_MULTIPLIER * atr
+        target = close - REWARD_RISK * (stop - close)
+    else:
         return None
 
-    ema20 = close.ewm(span=20, adjust=False).mean()
-    ema50 = close.ewm(span=50, adjust=False).mean()
-    delta = close.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
-    rs = gain / loss.replace(0, pd.NA)
-    rsi = 100 - (100 / (1 + rs))
+    candle_time = df.index[-1]
+    if getattr(candle_time, "tzinfo", None) is None:
+        candle_time = candle_time.tz_localize("UTC")
+    else:
+        candle_time = candle_time.tz_convert("UTC")
 
-    previous_up = ema20.iloc[-2] <= ema50.iloc[-2]
-    current_up = ema20.iloc[-1] > ema50.iloc[-1]
-    previous_down = ema20.iloc[-2] >= ema50.iloc[-2]
-    current_down = ema20.iloc[-1] < ema50.iloc[-1]
-    last_price = float(close.iloc[-1])
-    last_rsi = float(rsi.iloc[-1]) if pd.notna(rsi.iloc[-1]) else 50.0
+    return {
+        "direction": direction,
+        "entry": close,
+        "stop": stop,
+        "target": target,
+        "rsi": rsi,
+        "ema20": ema20,
+        "ema50": ema50,
+        "time": candle_time,
+    }
 
-    if previous_up and current_up and 50 <= last_rsi <= 70:
-        return ("BUY", last_price, last_rsi)
-    if previous_down and current_down and 30 <= last_rsi <= 50:
-        return ("SELL", last_price, last_rsi)
-    return None
+
+def format_price(value: float) -> str:
+    return f"{value:.5f}"
+
+
+def scan_once():
+    global last_alert_key
+    candles = fetch_candles()
+    signal = make_signal(candles)
+    if not signal:
+        log.info("No setup on the latest completed 5-minute candle.")
+        return
+
+    key = f'{signal["time"].isoformat()}-{signal["direction"]}'
+    if key == last_alert_key:
+        log.info("This candle's signal was already sent.")
+        return
+
+    emoji = "🟢" if signal["direction"] == "BUY" else "🔴"
+    message = (
+        f"{emoji} Nora Forex Alert — {signal['direction']} EUR/USD\n"
+        f"Timeframe: M5\n"
+        f"Entry: {format_price(signal['entry'])}\n"
+        f"Stop Loss: {format_price(signal['stop'])}\n"
+        f"Take Profit: {format_price(signal['target'])}\n"
+        f"RSI(14): {signal['rsi']:.1f}\n"
+        f"EMA20: {format_price(signal['ema20'])}\n"
+        f"EMA50: {format_price(signal['ema50'])}\n"
+        f"Candle (UTC): {signal['time'].strftime('%Y-%m-%d %H:%M')}\n\n"
+        "Alert only — no trades are executed. Confirm spread and market conditions before acting."
+    )
+    telegram_send(message)
+    last_alert_key = key
+    log.info("Sent %s alert for candle %s", signal["direction"], signal["time"])
+
 
 def main():
-    log.info("Nora Forex Alert started for %s (%s). Alert-only; no trades are placed.", SYMBOL, INTERVAL)
-    last_alert_key = None
+    log.info("Nora started: %s %s, alerts only.", SYMBOL, INTERVAL)
     while True:
         try:
-            signal = get_signal()
-            if signal:
-                direction, price, rsi = signal
-                # Avoid repeating the same direction/price alert on every polling cycle.
-                key = (direction, round(price, 5))
-                if key != last_alert_key:
-                    msg = (
-                        f"Nora Forex Alert\n"
-                        f"Pair: {SYMBOL}\n"
-                        f"Timeframe: {INTERVAL}\n"
-                        f"Signal: {direction}\n"
-                        f"Latest price: {price:.5f}\n"
-                        f"RSI(14): {rsi:.1f}\n\n"
-                        "Educational alert only. Not financial advice. Confirm independently."
-                    )
-                    telegram(msg)
-                    last_alert_key = key
-            else:
-                log.info("No signal.")
+            scan_once()
         except Exception:
-            log.exception("Cycle failed.")
-        time.sleep(CHECK_SECONDS)
+            log.exception("Scan failed; will retry.")
+        time.sleep(POLL_SECONDS)
+
 
 if __name__ == "__main__":
     main()

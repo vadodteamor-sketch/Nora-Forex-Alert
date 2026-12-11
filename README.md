@@ -1,18 +1,43 @@
 # Nora Forex Alert
 
-A simple **alert-only** Forex monitoring starter. It does not place trades or connect to a broker.
+A **signal-only** EUR/USD alert worker for the 5-minute timeframe. It does not place trades and does not connect to a broker account.
 
-## Deploy on Render
+## Strategy in this starter
 
-1. Upload all files in this ZIP to the **root** of the GitHub repository (not inside another folder).
-2. Confirm that `render.yaml` appears on the repository's main page beside `main.py` and `requirements.txt`.
-3. In Render, create a new **Blueprint** from that repository. The Blueprint path should be `render.yaml`.
-4. Review the service and its plan/cost before applying. This file uses Render's `starter` worker plan, which may incur charges. Do not deploy unless you accept the displayed price.
+- Market: EUR/USD (`EURUSD=X`, Yahoo Finance data)
+- Timeframe: 5 minutes
+- Indicators: EMA 20, EMA 50, RSI 14, ATR 14
+- BUY filter: EMA20 above EMA50 and RSI between 50 and 68
+- SELL filter: EMA20 below EMA50 and RSI between 32 and 50
+- Stop loss: 1.5 × ATR from entry
+- Take profit: 1.5R
+- Only completed candles are evaluated; one alert maximum per direction per candle.
+
+These are initial example rules, not a tested or profitable trading system. Market data from Yahoo Finance may be delayed, incomplete, or unavailable. Validate alerts against a broker-grade feed and paper-test before relying on them.
 
 ## Telegram setup
 
-In Render's Environment settings, add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as private environment variables. Never post your bot token publicly or send it in chat.
+1. Create a Telegram bot with `@BotFather` and copy its token.
+2. Start a chat with your bot and send `/start`.
+3. Obtain your numeric chat ID (for example via a trusted Telegram getUpdates method).
+4. Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as private environment variables in Render.
 
-## Important limitations
+**Never put the Telegram token in this repository or send it in chat.**
 
-Market data is fetched through Yahoo Finance (`yfinance`), which may be delayed, incomplete, or unavailable for some symbols/timeframes. The EMA/RSI signal rules are illustrative and have not been validated as a profitable strategy. Alerts are educational only, not financial advice. Test independently before relying on them.
+## Deploy on Render
+
+1. Upload these project files to your GitHub repository.
+2. In Render, choose **New → Blueprint** and connect the GitHub repository.
+3. Render reads `render.yaml` and creates a background worker.
+4. Add the two secret environment variables above in Render, then deploy.
+
+A continuously running Render worker may require a paid plan. Check the current Render pricing before confirming any payment. Do not enable broker credentials or live trading; this project has no trade execution code.
+
+## Run locally
+
+```bash
+python -m pip install -r requirements.txt
+export TELEGRAM_BOT_TOKEN="your-token"
+export TELEGRAM_CHAT_ID="your-chat-id"
+python main.py
+```
