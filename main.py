@@ -159,7 +159,14 @@ def get_signal():
 def bot_loop():
     global last_alert
     log.info("Nora Forex Alert started")
-
+    if send_telegram(
+        "NORA FOREX ALERT\n\n"
+        "Telegram connection test: SUCCESS.\n"
+        "This is a test message, not a trading signal."
+    ):
+        log.info("Telegram startup test sent successfully")
+    else:
+        log.error("Telegram startup test failed")
     while True:
         try:
             signal = get_signal()
