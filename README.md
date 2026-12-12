@@ -17,5 +17,4 @@ Create a Render Background Worker from this repository using `render.yaml`.
 
 ## Important
 This is an experimental example, not a validated trading strategy. Yahoo Finance data may be delayed, incomplete, or unavailable. Alerts are not financial advice. Check the service price before deploying; the configured `starter` worker may incur charges. 
-.
 
