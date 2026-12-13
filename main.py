@@ -83,6 +83,12 @@ def get_candles(symbol, interval):
         raise RuntimeError(
             f"Not enough closed candles for {symbol} {interval}: {len(df)}"
         )
+
+    latest = df.iloc[-1]
+    log.info(
+        "Market data received: %s %s | closed_candles=%s | last_candle_utc=%s | close=%s",
+        symbol, interval, len(df), latest["datetime"], latest["close"]
+    )
     return df
 
 
