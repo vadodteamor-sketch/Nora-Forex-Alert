@@ -1,20 +1,29 @@
-# Nora Forex Alert
+# Nora Market Alert
 
-A simple EUR/USD 5-minute alert-only bot.
+Alert-only market scanner using Twelve Data and Telegram.
+
+## Markets monitored
+- EUR/USD — 5-minute candles
+- BTC/USD — 15-minute candles
+- BTC/USD — 1-hour candles
 
 ## Strategy
-- EMA 20 and EMA 50 crossover
+- EMA 20 / EMA 50 crossover
 - RSI 14 confirmation
-- Sends Telegram alerts only; it does not place trades.
+- ATR 14 for estimated stop-loss and take-profit levels
+- Uses closed candles only
+- Sends Telegram alerts only; it does not place trades
 
 ## Required environment variables
 Set these privately in Render:
+- `TWELVE_DATA_API_KEY`
 - `TELEGRAM_BOT_TOKEN`
 - `TELEGRAM_CHAT_ID`
 
+Do not put API keys or bot tokens in GitHub files or chat messages.
+
 ## Deploy
-Create a Render Background Worker from this repository using `render.yaml`.
+Render Background Worker is configured by `render.yaml`.
 
 ## Important
-This is an experimental example, not a validated trading strategy. Yahoo Finance data may be delayed, incomplete, or unavailable. Alerts are not financial advice. Check the service price before deploying; the configured `starter` worker may incur charges. 
-
+This is an experimental alert system, not a validated trading strategy. Market-data availability and API credits depend on the Twelve Data account and plan. Check the current plan limits before running. Signals and risk levels are estimates, not guarantees.
