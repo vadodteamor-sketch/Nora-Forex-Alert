@@ -139,6 +139,13 @@ def calculate_signal(symbol, interval):
     ):
         direction = "SELL"
 
+    log.info(
+        "Signal check: %s %s | candle=%s | close=%.8f | EMA20=%.8f | EMA50=%.8f | RSI=%.2f | ATR=%.8f | decision=%s",
+        symbol, interval, current["datetime"], float(current["close"]),
+        float(current["ema20"]), float(current["ema50"]),
+        float(current["rsi"]), float(atr), direction or "NO_SIGNAL"
+    )
+
     if not direction:
         return None
 
