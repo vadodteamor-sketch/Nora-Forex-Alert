@@ -200,6 +200,25 @@ def bot_loop():
     ):
         log.info("Telegram startup test sent successfully")
 
+    # Send one clearly labeled simulated alert to verify the complete
+    # signal-message formatting and Telegram delivery path. Never a trade signal.
+    simulated_test_message = (
+        "NORA MARKET ALERT — SIMULATION TEST\\n\\n"
+        "Market: EUR/USD\\n"
+        "Signal: BUY (SIMULATED)\\n"
+        "Timeframe: 5min\\n"
+        "Price: TEST VALUE 1.08000\\n"
+        "RSI(14): 55.00 (TEST)\\n"
+        "ATR(14): 0.00012 (TEST)\\n"
+        "Stop Loss: TEST ONLY\\n"
+        "Take Profit: TEST ONLY\\n"
+        "Candle time: TEST ONLY\\n\\n"
+        "SIMULATION ONLY — NOT A LIVE MARKET SIGNAL.\\n"
+        "Do not place a trade from this message. No automatic trading."
+    )
+    if send_telegram(simulated_test_message):
+        log.info("Telegram simulated signal-format test sent successfully")
+
     while True:
         for market in MARKETS:
             try:
