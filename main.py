@@ -1,4 +1,3 @@
-
 import os
 import time
 import logging
@@ -18,10 +17,15 @@ API_KEY = os.getenv("TWELVE_DATA_API_KEY")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-SYMBOL = "EUR/USD"
-INTERVAL = "5min"
-SLEEP_SECONDS = 60
-last_alert = None
+# One forex stream and two Bitcoin streams.
+MARKETS = [
+    {"symbol": "EUR/USD", "interval": "5min", "label": "EUR/USD"},
+    {"symbol": "BTC/USD", "interval": "15min", "label": "BTC/USD"},
+    {"symbol": "BTC/USD", "interval": "1h", "label": "BTC/USD"},
+]
+POLL_SECONDS = 60
+OUTPUT_SIZE = 150
+last_alerts = {}
 
 
 def send_telegram(message):
@@ -30,7 +34,6 @@ def send_telegram(message):
         return False
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-
     try:
         response = requests.post(
             url,
@@ -39,75 +42,76 @@ def send_telegram(message):
         )
         response.raise_for_status()
         return True
-    except Exception as e:
-        log.error("Telegram error: %s", e)
+    except Exception as exc:
+        log.error("Telegram error: %s", exc)
         return False
 
 
-def get_signal():
+def get_candles(symbol, interval):
     if not API_KEY:
         raise RuntimeError("TWELVE_DATA_API_KEY is missing")
 
     response = requests.get(
         "https://api.twelvedata.com/time_series",
         params={
-            "symbol": SYMBOL,
-            "interval": INTERVAL,
-            "outputsize": 150,
-            "apikey": API_KEY
+            "symbol": symbol,
+            "interval": interval,
+            "outputsize": OUTPUT_SIZE,
+            "timezone": "UTC",
+            "apikey": API_KEY,
         },
-        timeout=20
+        timeout=20,
     )
     response.raise_for_status()
-    data = response.json()
+    payload = response.json()
 
-    if "values" not in data:
-        raise RuntimeError(f"Market data error: {data}")
+    if "values" not in payload:
+        raise RuntimeError(f"Twelve Data error for {symbol} {interval}: {payload}")
 
-    df = pd.DataFrame(data["values"])
-    df["close"] = pd.to_numeric(df["close"])
-    df["high"] = pd.to_numeric(df["high"])
-    df["low"] = pd.to_numeric(df["low"])
+    df = pd.DataFrame(payload["values"])
+    for column in ("close", "high", "low"):
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+
+    df = df.dropna(subset=["close", "high", "low"])
+    # API returns newest first. Work chronologically and ignore the
+    # newest candle because it may still be forming.
     df = df.iloc[::-1].reset_index(drop=True)
-
-    # Ignore the newest candle because it may still be forming.
-    df = df.iloc[:-1].copy()
+    if len(df) > 0:
+        df = df.iloc[:-1].copy()
 
     if len(df) < 60:
-        raise RuntimeError("Not enough closed market candles")
+        raise RuntimeError(
+            f"Not enough closed candles for {symbol} {interval}: {len(df)}"
+        )
+    return df
 
-    df["ema20"] = df["close"].ewm(
-        span=20, adjust=False
-    ).mean()
-    df["ema50"] = df["close"].ewm(
-        span=50, adjust=False
-    ).mean()
+
+def calculate_signal(symbol, interval):
+    df = get_candles(symbol, interval)
+
+    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
 
     delta = df["close"].diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
-
-    avg_gain = gain.ewm(
-        alpha=1 / 14, adjust=False, min_periods=14
-    ).mean()
-    avg_loss = loss.ewm(
-        alpha=1 / 14, adjust=False, min_periods=14
-    ).mean()
-
+    avg_gain = gain.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    avg_loss = loss.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
     rs = avg_gain / avg_loss.replace(0, float("nan"))
     df["rsi"] = 100 - (100 / (1 + rs))
 
     previous = df.iloc[-2]
     current = df.iloc[-1]
 
-    # ATR 14 for illustrative stop and target levels.
     previous_close = df["close"].shift(1)
-    true_range = pd.concat([
-        df["high"] - df["low"],
-        (df["high"] - previous_close).abs(),
-        (df["low"] - previous_close).abs()
-    ], axis=1).max(axis=1)
-
+    true_range = pd.concat(
+        [
+            df["high"] - df["low"],
+            (df["high"] - previous_close).abs(),
+            (df["low"] - previous_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
     atr = true_range.ewm(
         alpha=1 / 14, adjust=False, min_periods=14
     ).mean().iloc[-1]
@@ -116,14 +120,12 @@ def get_signal():
         return None
 
     direction = None
-
     if (
         previous["ema20"] <= previous["ema50"]
         and current["ema20"] > current["ema50"]
         and 50 < current["rsi"] < 70
     ):
         direction = "BUY"
-
     elif (
         previous["ema20"] >= previous["ema50"]
         and current["ema20"] < current["ema50"]
@@ -137,7 +139,6 @@ def get_signal():
     price = float(current["close"])
     stop_distance = 1.5 * float(atr)
     target_distance = 1.5 * stop_distance
-
     if direction == "BUY":
         stop_loss = price - stop_distance
         take_profit = price + target_distance
@@ -152,63 +153,71 @@ def get_signal():
         "rsi": float(current["rsi"]),
         "atr": float(atr),
         "stop_loss": stop_loss,
-        "take_profit": take_profit
+        "take_profit": take_profit,
     }
 
 
+def format_signal(market, signal):
+    price_digits = 5 if market["symbol"] == "EUR/USD" else 2
+    return (
+        "NORA MARKET ALERT\n\n"
+        f"Market: {market['label']}\n"
+        f"Signal: {signal['direction']}\n"
+        f"Timeframe: {market['interval']}\n"
+        f"Price: {signal['price']:.{price_digits}f}\n"
+        f"RSI(14): {signal['rsi']:.2f}\n"
+        f"ATR(14): {signal['atr']:.{price_digits}f}\n"
+        f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\n"
+        f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\n"
+        f"Candle time (UTC): {signal['time']}\n\n"
+        "Experimental alert only. Levels are estimates, not guarantees. "
+        "No automatic trading."
+    )
+
+
 def bot_loop():
-    global last_alert
-    log.info("Nora Forex Alert started")
+    log.info("Nora multi-market alert started")
+    if not API_KEY:
+        log.error("TWELVE_DATA_API_KEY is missing; add it privately in Render")
     if send_telegram(
-        "NORA FOREX ALERT\n\n"
+        "NORA MARKET ALERT\n\n"
         "Telegram connection test: SUCCESS.\n"
+        "Monitoring EUR/USD 5min, BTC/USD 15min and BTC/USD 1h.\n"
         "This is a test message, not a trading signal."
     ):
         log.info("Telegram startup test sent successfully")
-    else:
-        log.error("Telegram startup test failed")
+
     while True:
-        try:
-            signal = get_signal()
-
-            if signal:
-                alert_id = (
-                    f"{signal['direction']}_{signal['time']}"
+        for market in MARKETS:
+            try:
+                signal = calculate_signal(market["symbol"], market["interval"])
+                if signal:
+                    key = f"{market['symbol']}_{market['interval']}"
+                    alert_id = f"{signal['direction']}_{signal['time']}"
+                    if alert_id != last_alerts.get(key):
+                        if send_telegram(format_signal(market, signal)):
+                            last_alerts[key] = alert_id
+                            log.info(
+                                "Signal sent: %s %s %s",
+                                market["symbol"], market["interval"],
+                                signal["direction"],
+                            )
+            except Exception:
+                log.exception(
+                    "Market scan failed: %s %s",
+                    market["symbol"], market["interval"],
                 )
+            # Small spacing helps avoid burst requests on free API plans.
+            time.sleep(2)
 
-                if alert_id != last_alert:
-                    message = (
-                        "NORA FOREX ALERT\n\n"
-                        f"Pair: {SYMBOL}\n"
-                        f"Signal: {signal['direction']}\n"
-                        "Timeframe: 5 Minutes\n"
-                        f"Price: {signal['price']:.5f}\n"
-                        f"RSI: {signal['rsi']:.2f}\n"
-                        f"ATR: {signal['atr']:.5f}\n"
-                        f"Stop Loss: {signal['stop_loss']:.5f}\n"
-                        f"Take Profit: {signal['take_profit']:.5f}\n"
-                        f"Time: {signal['time']}\n\n"
-                        "Risk note: Levels are estimates, not guarantees.\n"
-                        "Maximum 2% account risk requires correct "
-                        "position sizing.\n"
-                        "Signal only - No automatic trading."
-                    )
-
-                    if send_telegram(message):
-                        last_alert = alert_id
-                        log.info("Signal sent: %s", signal["direction"])
-
-        except Exception:
-            log.exception("Bot loop error")
-
-        time.sleep(SLEEP_SECONDS)
+        time.sleep(POLL_SECONDS)
 
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"Nora Forex Alert is running")
+        self.wfile.write(b"Nora Market Alert is running")
 
     def log_message(self, format, *args):
         return
@@ -216,17 +225,11 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 def start_server():
     port = int(os.environ.get("PORT", 10000))
-    server = ThreadingHTTPServer(
-        ("0.0.0.0", port), HealthHandler
-    )
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
     log.info("Health server running on port %s", port)
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    threading.Thread(
-        target=start_server,
-        daemon=True
-    ).start()
-
+    threading.Thread(target=start_server, daemon=True).start()
     bot_loop()
