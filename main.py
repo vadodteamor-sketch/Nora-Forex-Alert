@@ -218,13 +218,14 @@ def format_signal(market, signal):
     candle_utc = datetime.strptime(
         signal["time"], "%Y-%m-%d %H:%M:%S"
     ).replace(tzinfo=timezone.utc)
-    candle_iran = candle_utc.astimezone(
-        ZoneInfo("Asia/Tehran")
-    ).strftime("%Y-%m-%d %H:%M:%S")
+    tehran_tz = ZoneInfo("Asia/Tehran")
+    candle_iran = candle_utc.astimezone(tehran_tz).strftime("%Y-%m-%d %H:%M:%S")
+    signal_time_iran = datetime.now(tehran_tz).strftime("%Y-%m-%d %H:%M:%S")
     return (
         "NORA MARKET ALERT\n\n"
         f"Market: {market['label']}\n"
         f"Signal: {signal['direction']}\n"
+        f"Signal issued (Iran / Tehran): {signal_time_iran}\n"
         f"Setup: {signal['setup']}\n"
         f"Timeframe: {market['interval']}\n"
         f"Price: {signal['price']:.{price_digits}f}\n"
