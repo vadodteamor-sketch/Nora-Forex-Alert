@@ -128,24 +128,61 @@ def calculate_signal(symbol, interval):
         return None
 
     direction = None
+    setup = None
+    rsi = float(current["rsi"])
+    atr_value = float(atr)
+
+    # Setup 1: the original confirmed EMA crossover.
     if (
         previous["ema20"] <= previous["ema50"]
         and current["ema20"] > current["ema50"]
-        and 50 < current["rsi"] < 70
+        and 50 < rsi < 68
     ):
-        direction = "BUY"
+        direction, setup = "BUY", "EMA_CROSS"
     elif (
         previous["ema20"] >= previous["ema50"]
         and current["ema20"] < current["ema50"]
-        and 30 < current["rsi"] < 50
+        and 32 < rsi < 50
     ):
-        direction = "SELL"
+        direction, setup = "SELL", "EMA_CROSS"
+
+    # Setup 2: trend continuation after a pullback.
+    # Require trend alignment, a recent touch near EMA20, and a close
+    # beyond the previous candle's high/low to avoid guessing reversals.
+    recent = df.iloc[-4:-1]
+    if direction is None and len(recent) == 3:
+        bullish_trend = current["ema20"] > current["ema50"]
+        bearish_trend = current["ema20"] < current["ema50"]
+
+        had_bullish_pullback = (
+            recent["low"] <= recent["ema20"] + 0.15 * atr_value
+        ).any()
+        had_bearish_pullback = (
+            recent["high"] >= recent["ema20"] - 0.15 * atr_value
+        ).any()
+
+        if (
+            bullish_trend
+            and had_bullish_pullback
+            and float(current["close"]) > float(previous["high"])
+            and float(current["close"]) > float(current["ema20"])
+            and 50 < rsi < 68
+        ):
+            direction, setup = "BUY", "TREND_PULLBACK"
+        elif (
+            bearish_trend
+            and had_bearish_pullback
+            and float(current["close"]) < float(previous["low"])
+            and float(current["close"]) < float(current["ema20"])
+            and 32 < rsi < 50
+        ):
+            direction, setup = "SELL", "TREND_PULLBACK"
 
     log.info(
-        "Signal check: %s %s | candle=%s | close=%.8f | EMA20=%.8f | EMA50=%.8f | RSI=%.2f | ATR=%.8f | decision=%s",
+        "Signal check: %s %s | candle=%s | close=%.8f | EMA20=%.8f | EMA50=%.8f | RSI=%.2f | ATR=%.8f | setup=%s | decision=%s",
         symbol, interval, current["datetime"], float(current["close"]),
         float(current["ema20"]), float(current["ema50"]),
-        float(current["rsi"]), float(atr), direction or "NO_SIGNAL"
+        rsi, atr_value, setup or "NONE", direction or "NO_SIGNAL"
     )
 
     if not direction:
@@ -163,6 +200,7 @@ def calculate_signal(symbol, interval):
 
     return {
         "direction": direction,
+        "setup": setup,
         "time": str(current["datetime"]),
         "price": price,
         "rsi": float(current["rsi"]),
@@ -178,6 +216,7 @@ def format_signal(market, signal):
         "NORA MARKET ALERT\n\n"
         f"Market: {market['label']}\n"
         f"Signal: {signal['direction']}\n"
+        f"Setup: {signal['setup']}\n"
         f"Timeframe: {market['interval']}\n"
         f"Price: {signal['price']:.{price_digits}f}\n"
         f"RSI(14): {signal['rsi']:.2f}\n"
