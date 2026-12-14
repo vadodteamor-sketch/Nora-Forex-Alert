@@ -2,6 +2,8 @@ import os
 import time
 import logging
 import threading
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
@@ -212,18 +214,26 @@ def calculate_signal(symbol, interval):
 
 def format_signal(market, signal):
     price_digits = 5 if market["symbol"] == "EUR/USD" else 2
+    # Twelve Data timestamps are requested in UTC; show both UTC and Iran time.
+    candle_utc = datetime.strptime(
+        signal["time"], "%Y-%m-%d %H:%M:%S"
+    ).replace(tzinfo=timezone.utc)
+    candle_iran = candle_utc.astimezone(
+        ZoneInfo("Asia/Tehran")
+    ).strftime("%Y-%m-%d %H:%M:%S")
     return (
-        "NORA MARKET ALERT\n\n"
-        f"Market: {market['label']}\n"
-        f"Signal: {signal['direction']}\n"
-        f"Setup: {signal['setup']}\n"
-        f"Timeframe: {market['interval']}\n"
-        f"Price: {signal['price']:.{price_digits}f}\n"
-        f"RSI(14): {signal['rsi']:.2f}\n"
-        f"ATR(14): {signal['atr']:.{price_digits}f}\n"
-        f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\n"
-        f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\n"
-        f"Candle time (UTC): {signal['time']}\n\n"
+        "NORA MARKET ALERT\\n\\n"
+        f"Market: {market['label']}\\n"
+        f"Signal: {signal['direction']}\\n"
+        f"Setup: {signal['setup']}\\n"
+        f"Timeframe: {market['interval']}\\n"
+        f"Price: {signal['price']:.{price_digits}f}\\n"
+        f"RSI(14): {signal['rsi']:.2f}\\n"
+        f"ATR(14): {signal['atr']:.{price_digits}f}\\n"
+        f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\\n"
+        f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\\n"
+        f"Candle time (Iran): {candle_iran}\\n"
+        f"Candle time (UTC): {signal['time']}\\n\\n"
         "Experimental alert only. Levels are estimates, not guarantees. "
         "No automatic trading."
     )
@@ -234,9 +244,9 @@ def bot_loop():
     if not API_KEY:
         log.error("TWELVE_DATA_API_KEY is missing; add it privately in Render")
     if send_telegram(
-        "NORA MARKET ALERT\n\n"
-        "Telegram connection test: SUCCESS.\n"
-        "Monitoring EUR/USD 5min, XAU/USD 30min, BTC/USD 15min and BTC/USD 1h.\n"
+        "NORA MARKET ALERT\\n\\n"
+        "Telegram connection test: SUCCESS.\\n"
+        "Monitoring EUR/USD 5min, XAU/USD 30min, BTC/USD 15min and BTC/USD 1h.\\n"
         "This is a test message, not a trading signal."
     ):
         log.info("Telegram startup test sent successfully")
@@ -244,17 +254,17 @@ def bot_loop():
     # Send one clearly labeled simulated alert to verify the complete
     # signal-message formatting and Telegram delivery path. Never a trade signal.
     simulated_test_message = (
-        "NORA MARKET ALERT — SIMULATION TEST\n\n"
-        "Market: EUR/USD\n"
-        "Signal: BUY (SIMULATED)\n"
-        "Timeframe: 5min\n"
-        "Price: TEST VALUE 1.08000\n"
-        "RSI(14): 55.00 (TEST)\n"
-        "ATR(14): 0.00012 (TEST)\n"
-        "Stop Loss: TEST ONLY\n"
-        "Take Profit: TEST ONLY\n"
-        "Candle time: TEST ONLY\n\n"
-        "SIMULATION ONLY — NOT A LIVE MARKET SIGNAL.\n"
+        "NORA MARKET ALERT — SIMULATION TEST\\n\\n"
+        "Market: EUR/USD\\n"
+        "Signal: BUY (SIMULATED)\\n"
+        "Timeframe: 5min\\n"
+        "Price: TEST VALUE 1.08000\\n"
+        "RSI(14): 55.00 (TEST)\\n"
+        "ATR(14): 0.00012 (TEST)\\n"
+        "Stop Loss: TEST ONLY\\n"
+        "Take Profit: TEST ONLY\\n"
+        "Candle time: TEST ONLY\\n\\n"
+        "SIMULATION ONLY — NOT A LIVE MARKET SIGNAL.\\n"
         "Do not place a trade from this message. No automatic trading."
     )
     if send_telegram(simulated_test_message):
