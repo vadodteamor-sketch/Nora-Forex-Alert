@@ -23,7 +23,8 @@ MARKETS = [
     {"symbol": "BTC/USD", "interval": "15min", "label": "BTC/USD"},
     {"symbol": "BTC/USD", "interval": "1h", "label": "BTC/USD"},
 ]
-POLL_SECONDS = 60
+# Wait six minutes after each full scan cycle to stay within the free daily API quota.
+POLL_SECONDS = 360
 OUTPUT_SIZE = 150
 last_alerts = {}
 
@@ -203,17 +204,17 @@ def bot_loop():
     # Send one clearly labeled simulated alert to verify the complete
     # signal-message formatting and Telegram delivery path. Never a trade signal.
     simulated_test_message = (
-        "NORA MARKET ALERT — SIMULATION TEST\\n\\n"
-        "Market: EUR/USD\\n"
-        "Signal: BUY (SIMULATED)\\n"
-        "Timeframe: 5min\\n"
-        "Price: TEST VALUE 1.08000\\n"
-        "RSI(14): 55.00 (TEST)\\n"
-        "ATR(14): 0.00012 (TEST)\\n"
-        "Stop Loss: TEST ONLY\\n"
-        "Take Profit: TEST ONLY\\n"
-        "Candle time: TEST ONLY\\n\\n"
-        "SIMULATION ONLY — NOT A LIVE MARKET SIGNAL.\\n"
+        "NORA MARKET ALERT — SIMULATION TEST\n\n"
+        "Market: EUR/USD\n"
+        "Signal: BUY (SIMULATED)\n"
+        "Timeframe: 5min\n"
+        "Price: TEST VALUE 1.08000\n"
+        "RSI(14): 55.00 (TEST)\n"
+        "ATR(14): 0.00012 (TEST)\n"
+        "Stop Loss: TEST ONLY\n"
+        "Take Profit: TEST ONLY\n"
+        "Candle time: TEST ONLY\n\n"
+        "SIMULATION ONLY — NOT A LIVE MARKET SIGNAL.\n"
         "Do not place a trade from this message. No automatic trading."
     )
     if send_telegram(simulated_test_message):
