@@ -232,7 +232,7 @@ def format_signal(market, signal):
         f"ATR(14): {signal['atr']:.{price_digits}f}\n"
         f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\n"
         f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\n"
-        f"Candle time (Iran): {candle_iran}\n"
+        f"Candle time (Iran / Tehran): {candle_iran}\n"
         f"Candle time (UTC): {signal['time']}\n\n"
         "Experimental alert only. Levels are estimates, not guarantees. "
         "No automatic trading."
