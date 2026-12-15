@@ -115,15 +115,15 @@ def check_signal_outcomes(market, df):
         if outcome:
             icon = "🎯" if outcome == "TAKE_PROFIT" else "🛑"
             result = (
-                "NORA SIGNAL RESULT\\n\\n"
-                f"Signal number: #{item['number']}\\n"
-                f"Market: {item['label']}\\n"
-                f"Direction: {item['direction']}\\n"
-                f"Result: {outcome} {icon}\\n"
-                f"Entry: {float(item['entry']):.5f}\\n"
-                f"Stop Loss: {float(item['stop_loss']):.5f}\\n"
-                f"Take Profit: {float(item['take_profit']):.5f}\\n"
-                f"Result candle (UTC): {outcome_candle}\\n\\n"
+                "NORA SIGNAL RESULT\n\n"
+                f"Signal number: #{item['number']}\n"
+                f"Market: {item['label']}\n"
+                f"Direction: {item['direction']}\n"
+                f"Result: {outcome} {icon}\n"
+                f"Entry: {float(item['entry']):.5f}\n"
+                f"Stop Loss: {float(item['stop_loss']):.5f}\n"
+                f"Take Profit: {float(item['take_profit']):.5f}\n"
+                f"Result candle (UTC): {outcome_candle}\n\n"
                 "Result detected from closed candle data."
             )
             if send_telegram(result):
@@ -452,7 +452,7 @@ def bot_loop():
                     alert_id = f"{signal['direction']}_{signal['time']}"
                     if alert_id != last_alerts.get(key):
                         tracked = register_signal(market, signal)
-                        numbered_message = f"Signal number: #{tracked['number']}\\n" + format_signal(market, signal)
+                        numbered_message = f"Signal number: #{tracked['number']}\n" + format_signal(market, signal)
                         if send_telegram(numbered_message):
                             send_signal_sound()
                             last_alerts[key] = alert_id
