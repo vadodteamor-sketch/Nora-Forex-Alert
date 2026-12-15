@@ -27,8 +27,19 @@ Set these privately in Render:
 
 Do not put API keys or bot tokens in GitHub files or chat messages.
 
-## Deployment and state limitations
-The current deployment is a Render Free Web Service, not a Background Worker. Free web services can spin down after inactivity. The signal tracker writes an atomic local JSON state file, but Render's free filesystem is ephemeral; signal numbers and open-signal history are not guaranteed to survive a restart or redeploy. Durable history requires a persistent storage service or database.
+## Durable signal history (recommended)
+The tracker supports PostgreSQL through the `DATABASE_URL` environment variable. When configured, signal numbers, duplicate-suppression keys, and open signals are stored in PostgreSQL. If PostgreSQL becomes unavailable, the scanner pauses rather than knowingly continuing without its durable state.
+
+A no-cost option is a Neon Free PostgreSQL project. Its published Free allowance currently includes 100 CU-hours, 1 GB PostgreSQL storage, and 5 GB monthly egress per project; compute scales to zero after five idle minutes. Quota exhaustion can suspend database access until the next monthly reset. See [Neon Free plan limits](https://neon.com/docs/introduction/plans).
+
+Setup:
+1. Create a PostgreSQL project on [Neon](https://console.neon.tech/).
+2. In the Neon dashboard, open **Connect** and copy the connection string for the main branch. Use the pooled connection string if Neon offers it.
+3. In Render, open the Nora service → **Environment** → **Add Environment Variable**.
+4. Set the key to `DATABASE_URL` and paste the connection string as its value. Never post this value in chat or commit it to GitHub.
+5. Save changes and let Render redeploy. On startup, Nora creates its small state table automatically. Check logs for `Loaded durable PostgreSQL tracker`.
+
+Until `DATABASE_URL` is configured and the logs confirm PostgreSQL is loaded, Nora uses the Render local JSON fallback. Render Free's filesystem is ephemeral, so that fallback is not durable.
 
 ## Important
 This is an experimental alert system, not a validated trading strategy. Market-data availability and API credits depend on the Twelve Data account and plan. Check the current plan limits before running. Signals and risk levels are estimates, not guarantees.
