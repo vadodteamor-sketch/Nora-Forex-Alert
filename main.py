@@ -36,43 +36,101 @@ POLL_SECONDS = 900
 OUTPUT_SIZE = 150
 last_alerts = {}
 STATE_FILE = "nora_signal_state.json"
+DATABASE_URL = os.getenv("DATABASE_URL")
 signal_counter = 0
 open_signals = []
+state_storage_ready = False
+
+def state_payload():
+    return {
+        "counter": signal_counter,
+        "open_signals": open_signals,
+        "last_alerts": last_alerts,
+    }
 
 def load_signal_state():
-    global signal_counter, open_signals, last_alerts
+    global signal_counter, open_signals, last_alerts, state_storage_ready
+    if DATABASE_URL:
+        try:
+            import psycopg
+            with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS nora_signal_state (
+                        id SMALLINT PRIMARY KEY CHECK (id = 1),
+                        payload JSONB NOT NULL,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                """)
+                conn.execute("""
+                    INSERT INTO nora_signal_state (id, payload)
+                    VALUES (1, '{"counter":0,"open_signals":[],"last_alerts":{}}'::jsonb)
+                    ON CONFLICT (id) DO NOTHING
+                """)
+                row = conn.execute(
+                    "SELECT payload FROM nora_signal_state WHERE id = 1"
+                ).fetchone()
+            state = row[0] if row else {}
+            signal_counter = int(state.get("counter", 0))
+            open_signals = state.get("open_signals", [])
+            last_alerts = state.get("last_alerts", {})
+            state_storage_ready = True
+            log.info("Loaded durable PostgreSQL tracker: counter=%s open=%s duplicate_keys=%s",
+                     signal_counter, len(open_signals), len(last_alerts))
+            return True
+        except Exception:
+            state_storage_ready = False
+            log.exception("DURABLE_STATE_UNAVAILABLE: refusing to send signals until DATABASE_URL works")
+            return False
+
+    log.warning("DURABLE_STATE_NOT_CONFIGURED: using Render local filesystem; tracker can be lost on restart/redeploy")
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as state_file:
             state = json.load(state_file)
         signal_counter = int(state.get("counter", 0))
         open_signals = state.get("open_signals", [])
         last_alerts = state.get("last_alerts", {})
-        log.info("Loaded signal tracker: counter=%s open=%s duplicate_keys=%s", signal_counter, len(open_signals), len(last_alerts))
+        log.info("Loaded local signal tracker: counter=%s open=%s duplicate_keys=%s",
+                 signal_counter, len(open_signals), len(last_alerts))
     except FileNotFoundError:
         pass
     except Exception:
-        log.exception("Could not load signal tracker state")
+        log.exception("Could not load local signal tracker state")
+    state_storage_ready = True
+    return True
 
 def save_signal_state():
-    # Atomic replacement prevents a partially written state file on interruption.
+    if DATABASE_URL:
+        try:
+            import psycopg
+            with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                conn.execute("""
+                    INSERT INTO nora_signal_state (id, payload, updated_at)
+                    VALUES (1, %s::jsonb, NOW())
+                    ON CONFLICT (id) DO UPDATE
+                    SET payload = EXCLUDED.payload, updated_at = NOW()
+                """, (json.dumps(state_payload(), ensure_ascii=False),))
+            return True
+        except Exception:
+            log.exception("DURABLE_STATE_SAVE_FAILED: PostgreSQL tracker was not saved")
+            return False
+
+    # Atomic local fallback; this is not durable on Render Free.
     temp_file = STATE_FILE + ".tmp"
     try:
         with open(temp_file, "w", encoding="utf-8") as state_file:
-            json.dump(
-                {"counter": signal_counter, "open_signals": open_signals, "last_alerts": last_alerts},
-                state_file,
-                ensure_ascii=False,
-            )
+            json.dump(state_payload(), state_file, ensure_ascii=False)
             state_file.flush()
             os.fsync(state_file.fileno())
         os.replace(temp_file, STATE_FILE)
+        return True
     except Exception:
-        log.exception("Could not save signal tracker state")
+        log.exception("Could not save local signal tracker state")
         try:
             if os.path.exists(temp_file):
                 os.remove(temp_file)
         except OSError:
             pass
+        return False
 
 def stable_signal_number(market, signal):
     market_codes = {
@@ -487,7 +545,9 @@ def format_signal(market, signal):
 
 
 def bot_loop():
-    load_signal_state()
+    while not load_signal_state():
+        log.error("Nora paused: durable signal history is unavailable; retrying in 60 seconds")
+        time.sleep(60)
     log.info("Nora multi-market alert started")
     if not API_KEY:
         log.error("TWELVE_DATA_API_KEY is missing; add it privately in Render")
@@ -505,6 +565,10 @@ def bot_loop():
     startup_baselined = set()
 
     while True:
+        if DATABASE_URL and not state_storage_ready:
+            log.error("Nora scan paused because durable state is not ready")
+            time.sleep(60)
+            continue
         for market in MARKETS:
             try:
                 candles = get_candles(market["symbol"], market["interval"])
