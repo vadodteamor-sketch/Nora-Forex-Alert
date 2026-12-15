@@ -138,7 +138,7 @@ def calculate_signal(symbol, interval):
     rsi = float(current["rsi"])
     atr_value = float(atr)
 
-    # Setup 1: the original confirmed EMA crossover.
+    # Setup 1: the original confirmed EMA crossover (primary setup).
     if (
         previous["ema20"] <= previous["ema50"]
         and current["ema20"] > current["ema50"]
@@ -152,7 +152,7 @@ def calculate_signal(symbol, interval):
     ):
         direction, setup = "SELL", "EMA_CROSS"
 
-    # Setup 2: trend continuation after a pullback.
+    # Setup 2: trend continuation after a pullback (secondary setup).
     # Require trend alignment, a recent touch near EMA20, and a close
     # beyond the previous candle's high/low to avoid guessing reversals.
     recent = df.iloc[-4:-1]
@@ -260,10 +260,14 @@ def format_signal(market, signal):
     tehran_tz = ZoneInfo("Asia/Tehran")
     candle_iran = candle_utc.astimezone(tehran_tz).strftime("%Y-%m-%d %H:%M:%S")
     signal_time_iran = datetime.now(tehran_tz).strftime("%Y-%m-%d %H:%M:%S")
+
+    # EMA_CROSS is the primary setup; TREND_PULLBACK remains an unstarred secondary alert.
+    primary_mark = " ⭐" if signal["setup"] == "EMA_CROSS" else ""
+    signal_label = f"{signal['direction']}{primary_mark}"
     return (
         "NORA MARKET ALERT\n\n"
         f"Market: {market['label']}\n"
-        f"Signal: {signal['direction']}\n"
+        f"Signal: {signal_label}\n"
         f"Signal issued (Iran / Tehran): {signal_time_iran}\n"
         f"Setup: {signal['setup']}\n"
         f"Timeframe: {market['interval']}\n"
