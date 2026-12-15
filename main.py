@@ -565,6 +565,13 @@ def bot_loop():
     startup_baselined = set()
 
     while True:
+        if DATABASE_URL and not save_signal_state():
+            state_storage_ready = False
+            log.error("Nora scan paused: PostgreSQL write check failed; retrying state load in 60 seconds")
+            time.sleep(60)
+            if load_signal_state():
+                log.info("Durable state connection restored; scanning may resume")
+            continue
         if DATABASE_URL and not state_storage_ready:
             log.error("Nora scan paused because durable state is not ready")
             time.sleep(60)
