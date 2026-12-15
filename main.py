@@ -462,7 +462,7 @@ def bot_loop():
                         # Persist the last delivered candle so a restart does not
                         # resend the same market/timeframe/direction signal.
                         next_number = signal_counter + 1
-                        numbered_message = f"Signal number: #{next_number}\\n" + format_signal(market, signal)
+                        numbered_message = f"Signal number: #{next_number}\n" + format_signal(market, signal)
                         if send_telegram(numbered_message):
                             tracked = register_signal(market, signal)
                             last_alerts[key] = alert_id
