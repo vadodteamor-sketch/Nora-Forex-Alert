@@ -74,11 +74,26 @@ def save_signal_state():
         except OSError:
             pass
 
+def stable_signal_number(market, signal):
+    market_codes = {
+        ("EUR/USD", "15min"): "E15",
+        ("XAU/USD", "30min"): "G30",
+        ("BTC/USD", "15min"): "B15",
+        ("BTC/USD", "1h"): "B1H",
+    }
+    candle_utc = datetime.strptime(
+        signal["time"], "%Y-%m-%d %H:%M:%S"
+    ).replace(tzinfo=timezone.utc)
+    stamp = candle_utc.strftime("%y%m%d%H%M")
+    code = market_codes.get((market["symbol"], market["interval"]), "MKT")
+    return f"{stamp}-{code}"
+
+
 def register_signal(market, signal):
     global signal_counter
     signal_counter += 1
     item = {
-        "number": signal_counter,
+        "number": stable_signal_number(market, signal),
         "symbol": market["symbol"],
         "label": market["label"],
         "interval": market["interval"],
@@ -484,24 +499,38 @@ def bot_loop():
     ):
         log.info("Telegram startup test sent successfully")
 
+    # A fresh Render instance has no durable local state. On the first
+    # successful scan of each market, establish a baseline and never replay
+    # a signal from a candle that was already closed before this process began.
+    startup_baselined = set()
+
     while True:
         for market in MARKETS:
             try:
                 candles = get_candles(market["symbol"], market["interval"])
                 check_signal_outcomes(market, candles)
+                key = f"{market['symbol']}_{market['interval']}"
+                first_scan_for_market = key not in startup_baselined
+                startup_baselined.add(key)
                 signal = calculate_signal(market["symbol"], market["interval"], candles)
                 if signal:
-                    key = f"{market['symbol']}_{market['interval']}"
                     alert_id = f"{signal['direction']}_{signal['time']}"
-                    if alert_id != last_alerts.get(key):
-                        # Persist the last delivered candle so a restart does not
-                        # resend the same market/timeframe/direction signal.
-                        next_number = signal_counter + 1
-                        numbered_message = f"Signal number: #{next_number}\n" + format_signal(market, signal)
+                    if first_scan_for_market:
+                        last_alerts[key] = alert_id
+                        save_signal_state()
+                        log.info(
+                            "Startup baseline: suppressed pre-existing signal %s %s %s | candle=%s",
+                            market["symbol"], market["interval"],
+                            signal["direction"], signal["time"]
+                        )
+                    elif alert_id != last_alerts.get(key):
+                        # Stable candle-based IDs remain recognizable after restarts,
+                        # even when the free instance's local state has been reset.
+                        signal_number = stable_signal_number(market, signal)
+                        numbered_message = f"Signal number: #{signal_number}\n" + format_signal(market, signal)
                         if send_telegram(numbered_message):
-                            tracked = register_signal(market, signal)
                             last_alerts[key] = alert_id
-                            save_signal_state()
+                            tracked = register_signal(market, signal)
                             send_signal_sound()
                             log.info(
                                 "Signal sent: #%s %s %s %s | candle=%s | setup=%s",
