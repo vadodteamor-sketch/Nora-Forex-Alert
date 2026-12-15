@@ -114,6 +114,12 @@ def check_signal_outcomes(market, df):
             item["last_checked"] = candle_time
         if outcome:
             icon = "🎯" if outcome == "TAKE_PROFIT" else "🛑"
+            outcome_utc = datetime.strptime(
+                outcome_candle, "%Y-%m-%d %H:%M:%S"
+            ).replace(tzinfo=timezone.utc)
+            outcome_tehran = outcome_utc.astimezone(
+                ZoneInfo("Asia/Tehran")
+            ).strftime("%Y-%m-%d %H:%M:%S")
             result = (
                 "NORA SIGNAL RESULT\n\n"
                 f"Signal number: #{item['number']}\n"
@@ -123,6 +129,7 @@ def check_signal_outcomes(market, df):
                 f"Entry: {float(item['entry']):.5f}\n"
                 f"Stop Loss: {float(item['stop_loss']):.5f}\n"
                 f"Take Profit: {float(item['take_profit']):.5f}\n"
+                f"Result candle (Iran / Tehran): {outcome_tehran}\n"
                 f"Result candle (UTC): {outcome_candle}\n\n"
                 "Result detected from closed candle data."
             )
