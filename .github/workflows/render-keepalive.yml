@@ -1,0 +1,35 @@
+name: Nora Render Keep Alive
+
+on:
+  schedule:
+    # Every 10 minutes, offset from the top of the hour to reduce queue delays.
+    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nora-render-keepalive
+  cancel-in-progress: true
+
+jobs:
+  wake-and-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake Render and verify health endpoint
+        shell: bash
+        run: |
+          URL="https://nora-forex-alert.onrender.com/health"
+          for attempt in {1..12}; do
+            echo "Health check attempt ${attempt}/12"
+            body="$(curl --silent --show-error --fail --max-time 25 "$URL" || true)"
+            if [[ "$body" == *"Nora Market Alert is running"* ]]; then
+              echo "Nora health endpoint is responding."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Nora did not become healthy after retries."
+          exit 1
