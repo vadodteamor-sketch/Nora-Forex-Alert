@@ -5,7 +5,7 @@ on:
     branches:
       - main
   schedule:
-    # Every 5 minutes, offset from the top of the hour to reduce queue delays.
+    # Every 5 minutes, offset from the independent scanner watchdog.
     - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
@@ -21,18 +21,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Wake Render and verify health endpoint
+      - name: Wake Render and verify web server liveness
         shell: bash
         run: |
-          URL="https://nora-forex-alert.onrender.com/health"
+          URL="https://nora-forex-alert.onrender.com/health/live"
           for attempt in {1..8}; do
-            echo "Health check attempt ${attempt}/8"
+            echo "Liveness check attempt ${attempt}/8"
             body="$(curl --silent --show-error --fail --max-time 20 "$URL" || true)"
-            if [[ "$body" == *"Nora Market Alert is running"* ]]; then
-              echo "Nora health endpoint is responding."
+            if printf '%s' "$body" | jq -e '.web_server == "alive"' >/dev/null 2>&1; then
+              echo "Nora web server is alive."
               exit 0
             fi
             sleep 10
           done
-          echo "::error::Nora did not become healthy after retries."
+          echo "::error::Nora web server did not become alive after retries."
           exit 1
