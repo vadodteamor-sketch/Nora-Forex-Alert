@@ -6,6 +6,7 @@ import io
 import math
 import struct
 import wave
+import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +35,105 @@ MARKETS = [
 POLL_SECONDS = 360
 OUTPUT_SIZE = 150
 last_alerts = {}
+STATE_FILE = "nora_signal_state.json"
+signal_counter = 0
+open_signals = []
+
+def load_signal_state():
+    global signal_counter, open_signals
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as state_file:
+            state = json.load(state_file)
+        signal_counter = int(state.get("counter", 0))
+        open_signals = state.get("open_signals", [])
+        log.info("Loaded signal tracker: counter=%s open=%s", signal_counter, len(open_signals))
+    except FileNotFoundError:
+        pass
+    except Exception:
+        log.exception("Could not load signal tracker state")
+
+def save_signal_state():
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as state_file:
+            json.dump({"counter": signal_counter, "open_signals": open_signals}, state_file)
+    except Exception:
+        log.exception("Could not save signal tracker state")
+
+def register_signal(market, signal):
+    global signal_counter
+    signal_counter += 1
+    item = {
+        "number": signal_counter,
+        "symbol": market["symbol"],
+        "label": market["label"],
+        "interval": market["interval"],
+        "direction": signal["direction"],
+        "entry": signal["price"],
+        "stop_loss": signal["stop_loss"],
+        "take_profit": signal["take_profit"],
+        "entry_candle": signal["time"],
+        "last_checked": signal["time"],
+    }
+    open_signals.append(item)
+    save_signal_state()
+    return item
+
+def check_signal_outcomes(market, df):
+    global open_signals
+    remaining = []
+    for item in open_signals:
+        if item["symbol"] != market["symbol"] or item["interval"] != market["interval"]:
+            remaining.append(item)
+            continue
+        outcome = None
+        outcome_candle = None
+        for _, candle in df.iterrows():
+            candle_time = str(candle["datetime"])
+            if candle_time <= item["last_checked"] or candle_time <= item["entry_candle"]:
+                continue
+            high = float(candle["high"])
+            low = float(candle["low"])
+            if item["direction"] == "BUY":
+                hit_sl = low <= float(item["stop_loss"])
+                hit_tp = high >= float(item["take_profit"])
+            else:
+                hit_sl = high >= float(item["stop_loss"])
+                hit_tp = low <= float(item["take_profit"])
+            if hit_sl and hit_tp:
+                outcome = "STOP_LOSS"
+                outcome_candle = candle_time
+                break
+            if hit_sl:
+                outcome = "STOP_LOSS"
+                outcome_candle = candle_time
+                break
+            if hit_tp:
+                outcome = "TAKE_PROFIT"
+                outcome_candle = candle_time
+                break
+            item["last_checked"] = candle_time
+        if outcome:
+            icon = "🎯" if outcome == "TAKE_PROFIT" else "🛑"
+            result = (
+                "NORA SIGNAL RESULT\\n\\n"
+                f"Signal number: #{item['number']}\\n"
+                f"Market: {item['label']}\\n"
+                f"Direction: {item['direction']}\\n"
+                f"Result: {outcome} {icon}\\n"
+                f"Entry: {float(item['entry']):.5f}\\n"
+                f"Stop Loss: {float(item['stop_loss']):.5f}\\n"
+                f"Take Profit: {float(item['take_profit']):.5f}\\n"
+                f"Result candle (UTC): {outcome_candle}\\n\\n"
+                "Result detected from closed candle data."
+            )
+            if send_telegram(result):
+                log.info("Signal #%s closed: %s on candle %s", item["number"], outcome, outcome_candle)
+            else:
+                remaining.append(item)
+        else:
+            remaining.append(item)
+    open_signals = remaining
+    save_signal_state()
 
 
 def send_telegram(message):
@@ -141,8 +241,9 @@ def get_candles(symbol, interval):
     return df
 
 
-def calculate_signal(symbol, interval):
-    df = get_candles(symbol, interval)
+def calculate_signal(symbol, interval, df=None):
+    if df is None:
+        df = get_candles(symbol, interval)
 
     df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
     df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
@@ -328,6 +429,7 @@ def format_signal(market, signal):
 
 
 def bot_loop():
+    load_signal_state()
     log.info("Nora multi-market alert started")
     if not API_KEY:
         log.error("TWELVE_DATA_API_KEY is missing; add it privately in Render")
@@ -342,12 +444,16 @@ def bot_loop():
     while True:
         for market in MARKETS:
             try:
-                signal = calculate_signal(market["symbol"], market["interval"])
+                candles = get_candles(market["symbol"], market["interval"])
+                check_signal_outcomes(market, candles)
+                signal = calculate_signal(market["symbol"], market["interval"], candles)
                 if signal:
                     key = f"{market['symbol']}_{market['interval']}"
                     alert_id = f"{signal['direction']}_{signal['time']}"
                     if alert_id != last_alerts.get(key):
-                        if send_telegram(format_signal(market, signal)):
+                        tracked = register_signal(market, signal)
+                        numbered_message = f"Signal number: #{tracked['number']}\\n" + format_signal(market, signal)
+                        if send_telegram(numbered_message):
                             send_signal_sound()
                             last_alerts[key] = alert_id
                             log.info(
