@@ -41,6 +41,13 @@ signal_counter = 0
 open_signals = []
 state_storage_ready = False
 
+# Runtime health state: distinguishes a live HTTP server from a live scanner.
+last_scan_started_at = None
+last_scan_completed_at = None
+last_scan_errors = []
+scan_cycle_count = 0
+status_lock = threading.Lock()
+
 def state_payload():
     return {
         "counter": signal_counter,
@@ -584,6 +591,9 @@ def bot_loop():
     startup_baselined = set()
 
     while True:
+        with status_lock:
+            last_scan_started_at = datetime.now(timezone.utc).isoformat()
+            last_scan_errors = []
         if DATABASE_URL and not save_signal_state():
             state_storage_ready = False
             log.error("Nora scan paused: PostgreSQL write check failed; retrying state load in 60 seconds")
@@ -660,7 +670,9 @@ def bot_loop():
                             market["symbol"], market["interval"],
                             signal["direction"], signal["time"]
                         )
-            except Exception:
+            except Exception as exc:
+                with status_lock:
+                    last_scan_errors.append(f"{market['symbol']} {market['interval']}: {type(exc).__name__}")
                 log.exception(
                     "Market scan failed: %s %s",
                     market["symbol"], market["interval"],
@@ -668,14 +680,60 @@ def bot_loop():
             # Small spacing helps avoid burst requests on free API plans.
             time.sleep(2)
 
+        with status_lock:
+            last_scan_completed_at = datetime.now(timezone.utc).isoformat()
+            scan_cycle_count += 1
+            completed_at = last_scan_completed_at
+            error_count = len(last_scan_errors)
+        log.info("SCAN_CYCLE_COMPLETED | cycle=%s | completed_at=%s | market_errors=%s",
+                 scan_cycle_count, completed_at, error_count)
         time.sleep(POLL_SECONDS)
 
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200)
+        if self.path == "/health/live":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"web_server":"alive"}')
+            return
+
+        with status_lock:
+            started = last_scan_started_at
+            completed = last_scan_completed_at
+            errors = list(last_scan_errors)
+            cycles = scan_cycle_count
+
+        now = datetime.now(timezone.utc)
+        completed_dt = None
+        if completed:
+            try:
+                completed_dt = datetime.fromisoformat(completed)
+            except ValueError:
+                completed_dt = None
+        age_seconds = int((now - completed_dt).total_seconds()) if completed_dt else None
+        # A scan normally takes under a minute; allow two full polling intervals
+        # plus a buffer before declaring the scanner stale.
+        stale_after = (2 * POLL_SECONDS) + 120
+        healthy = completed_dt is not None and age_seconds <= stale_after and not errors
+        payload = {
+            "status": "healthy" if healthy else "degraded",
+            "web_server": "alive",
+            "scanner": "running" if healthy else "stale_or_degraded",
+            "last_scan_started_at": started,
+            "last_scan_completed_at": completed,
+            "last_scan_age_seconds": age_seconds,
+            "scan_cycle_count": cycles,
+            "market_errors": errors,
+            "stale_after_seconds": stale_after,
+        }
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200 if healthy else 503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"Nora Market Alert is running")
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         return
