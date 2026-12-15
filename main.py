@@ -40,13 +40,14 @@ signal_counter = 0
 open_signals = []
 
 def load_signal_state():
-    global signal_counter, open_signals
+    global signal_counter, open_signals, last_alerts
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as state_file:
             state = json.load(state_file)
         signal_counter = int(state.get("counter", 0))
         open_signals = state.get("open_signals", [])
-        log.info("Loaded signal tracker: counter=%s open=%s", signal_counter, len(open_signals))
+        last_alerts = state.get("last_alerts", {})
+        log.info("Loaded signal tracker: counter=%s open=%s duplicate_keys=%s", signal_counter, len(open_signals), len(last_alerts))
     except FileNotFoundError:
         pass
     except Exception:
@@ -55,7 +56,7 @@ def load_signal_state():
 def save_signal_state():
     try:
         with open(STATE_FILE, "w", encoding="utf-8") as state_file:
-            json.dump({"counter": signal_counter, "open_signals": open_signals}, state_file)
+            json.dump({"counter": signal_counter, "open_signals": open_signals, "last_alerts": last_alerts}, state_file)
     except Exception:
         log.exception("Could not save signal tracker state")
 
@@ -458,14 +459,18 @@ def bot_loop():
                     key = f"{market['symbol']}_{market['interval']}"
                     alert_id = f"{signal['direction']}_{signal['time']}"
                     if alert_id != last_alerts.get(key):
-                        tracked = register_signal(market, signal)
-                        numbered_message = f"Signal number: #{tracked['number']}\n" + format_signal(market, signal)
+                        # Persist the last delivered candle so a restart does not
+                        # resend the same market/timeframe/direction signal.
+                        next_number = signal_counter + 1
+                        numbered_message = f"Signal number: #{next_number}\\n" + format_signal(market, signal)
                         if send_telegram(numbered_message):
-                            send_signal_sound()
+                            tracked = register_signal(market, signal)
                             last_alerts[key] = alert_id
+                            save_signal_state()
+                            send_signal_sound()
                             log.info(
-                                "Signal sent: %s %s %s | candle=%s | setup=%s",
-                                market["symbol"], market["interval"],
+                                "Signal sent: #%s %s %s %s | candle=%s | setup=%s",
+                                tracked["number"], market["symbol"], market["interval"],
                                 signal["direction"], signal["time"], signal["setup"]
                             )
                         else:
