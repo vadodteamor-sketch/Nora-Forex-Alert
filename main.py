@@ -261,9 +261,8 @@ def format_signal(market, signal):
     candle_iran = candle_utc.astimezone(tehran_tz).strftime("%Y-%m-%d %H:%M:%S")
     signal_time_iran = datetime.now(tehran_tz).strftime("%Y-%m-%d %H:%M:%S")
 
-    # EMA_CROSS is the primary setup; TREND_PULLBACK remains an unstarred secondary alert.
-    primary_mark = " ⭐" if signal["setup"] == "EMA_CROSS" else ""
-    signal_label = f"{signal['direction']}{primary_mark}"
+    # Mark every actionable signal, regardless of setup, with a star.
+    signal_label = f"{signal['direction']} ⭐"
     return (
         "NORA MARKET ALERT\n\n"
         f"Market: {market['label']}\n"
