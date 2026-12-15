@@ -149,9 +149,13 @@ def stable_signal_number(market, signal):
 
 def register_signal(market, signal):
     global signal_counter
-    signal_counter += 1
+    number = stable_signal_number(market, signal)
+    if any(item.get("number") == number for item in open_signals):
+        log.warning("Signal registration skipped: #%s is already tracked", number)
+        return None
+
     item = {
-        "number": stable_signal_number(market, signal),
+        "number": number,
         "symbol": market["symbol"],
         "label": market["label"],
         "interval": market["interval"],
@@ -162,12 +166,19 @@ def register_signal(market, signal):
         "entry_candle": signal["time"],
         "last_checked": signal["time"],
     }
+    signal_counter += 1
     open_signals.append(item)
-    save_signal_state()
+    if not save_signal_state():
+        open_signals.remove(item)
+        signal_counter -= 1
+        log.error("Signal #%s was NOT sent because durable registration failed", number)
+        return None
+    log.info("Signal #%s registered durably before Telegram delivery", number)
     return item
 
 def check_signal_outcomes(market, df):
     global open_signals
+    original_state = json.loads(json.dumps(open_signals))
     remaining = []
     for item in open_signals:
         if item["symbol"] != market["symbol"] or item["interval"] != market["interval"]:
@@ -188,8 +199,13 @@ def check_signal_outcomes(market, df):
                 hit_sl = high >= float(item["stop_loss"])
                 hit_tp = low <= float(item["take_profit"])
             if hit_sl and hit_tp:
+                # OHLC data cannot reveal intrabar order; resolve conservatively.
                 outcome = "STOP_LOSS"
                 outcome_candle = candle_time
+                log.warning(
+                    "Signal #%s touched both TP and SL in one candle; conservatively recording STOP_LOSS | candle=%s",
+                    item["number"], candle_time
+                )
                 break
             if hit_sl:
                 outcome = "STOP_LOSS"
@@ -228,7 +244,9 @@ def check_signal_outcomes(market, df):
         else:
             remaining.append(item)
     open_signals = remaining
-    save_signal_state()
+    if not save_signal_state():
+        open_signals = original_state
+        log.error("Outcome tracker save failed; restored in-memory open list")
 
 
 def send_telegram(message):
@@ -599,19 +617,40 @@ def bot_loop():
                         # Stable candle-based IDs remain recognizable after restarts,
                         # even when the free instance's local state has been reset.
                         signal_number = stable_signal_number(market, signal)
-                        numbered_message = f"Signal number: #{signal_number}\n" + format_signal(market, signal)
-                        if send_telegram(numbered_message):
+                        numbered_message = f"Signal number: #{signal_number}\\n" + format_signal(market, signal)
+                        # Persist the numbered signal and its SL/TP before delivery.
+                        # If storage is unavailable, do not send an untrackable alert.
+                        tracked = register_signal(market, signal)
+                        if tracked is None:
+                            log.error(
+                                "Signal not sent: durable registration unavailable or duplicate | %s %s | candle=%s",
+                                market["symbol"], market["interval"], signal["time"]
+                            )
+                        elif send_telegram(numbered_message):
                             last_alerts[key] = alert_id
-                            tracked = register_signal(market, signal)
+                            if not save_signal_state():
+                                log.error(
+                                    "Signal #%s was delivered, but last-alert deduplication update failed",
+                                    tracked["number"]
+                                )
                             send_signal_sound()
                             log.info(
-                                "Signal sent: #%s %s %s %s | candle=%s | setup=%s",
+                                "Signal sent and tracked: #%s %s %s %s | candle=%s | setup=%s",
                                 tracked["number"], market["symbol"], market["interval"],
                                 signal["direction"], signal["time"], signal["setup"]
                             )
                         else:
+                            open_signals[:] = [
+                                item for item in open_signals
+                                if item.get("number") != tracked["number"]
+                            ]
+                            if not save_signal_state():
+                                log.critical(
+                                    "Telegram delivery failed and rollback could not be persisted for #%s",
+                                    tracked["number"]
+                                )
                             log.error(
-                                "Signal delivery failed; will retry: %s %s %s | candle=%s",
+                                "Signal delivery failed; registration rolled back where possible: %s %s %s | candle=%s",
                                 market["symbol"], market["interval"],
                                 signal["direction"], signal["time"]
                             )
