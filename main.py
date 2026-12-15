@@ -2,6 +2,10 @@ import os
 import time
 import logging
 import threading
+import io
+import math
+import struct
+import wave
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +52,47 @@ def send_telegram(message):
         return True
     except Exception as exc:
         log.error("Telegram error: %s", exc)
+        return False
+
+
+def send_signal_sound():
+    """Send a short original three-note Nora alert chime as an audio attachment."""
+    if not BOT_TOKEN or not CHAT_ID:
+        return False
+
+    sample_rate = 16000
+    notes = [(880, 0.18), (1175, 0.18), (1568, 0.34)]
+    samples = bytearray()
+    for frequency, duration in notes:
+        count = int(sample_rate * duration)
+        for i in range(count):
+            fade = min(1.0, i / 180, (count - i) / 500)
+            value = int(10500 * max(0.0, fade) * math.sin(
+                2 * math.pi * frequency * i / sample_rate
+            ))
+            samples.extend(struct.pack("<h", value))
+
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(bytes(samples))
+    audio.seek(0)
+
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument"
+    try:
+        response = requests.post(
+            url,
+            data={"chat_id": CHAT_ID, "caption": "NORA ALERT SOUND"},
+            files={"document": ("nora_alert.wav", audio, "audio/wav")},
+            timeout=30,
+        )
+        response.raise_for_status()
+        log.info("Nora alert sound sent successfully")
+        return True
+    except Exception as exc:
+        log.error("Nora alert sound delivery failed: %s", exc)
         return False
 
 
@@ -303,6 +348,7 @@ def bot_loop():
                     alert_id = f"{signal['direction']}_{signal['time']}"
                     if alert_id != last_alerts.get(key):
                         if send_telegram(format_signal(market, signal)):
+                            send_signal_sound()
                             last_alerts[key] = alert_id
                             log.info(
                                 "Signal sent: %s %s %s | candle=%s | setup=%s",
