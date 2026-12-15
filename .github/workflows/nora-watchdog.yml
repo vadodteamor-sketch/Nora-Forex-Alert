@@ -1,0 +1,93 @@
+name: Nora Independent Watchdog
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check scanner health
+        id: probe
+        shell: bash
+        run: |
+          set +e
+          response="$(curl --silent --show-error --max-time 25 --write-out '\n%{http_code}' https://nora-forex-alert.onrender.com/health 2>&1)"
+          curl_exit=$?
+          http_code="$(printf '%s\n' "$response" | tail -n 1)"
+          body="$(printf '%s\n' "$response" | sed '$d')"
+          echo "HTTP status: $http_code"
+          echo "Health response: $body"
+          if [ "$curl_exit" -eq 0 ] && [ "$http_code" = "200" ] && printf '%s' "$body" | jq -e '.status == "healthy"' >/dev/null 2>&1; then
+            echo "healthy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+            echo "Scanner health check failed (curl=$curl_exit, HTTP=$http_code)."
+          fi
+
+      - name: Open or resolve one incident and notify Telegram
+        uses: actions/github-script@v7
+        env:
+          HEALTHY: ${{ steps.probe.outputs.healthy }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        with:
+          script: |
+            const title = "NORA WATCHDOG: Scanner health incident";
+            const { owner, repo } = context.repo;
+            const open = await github.rest.issues.listForRepo({
+              owner, repo, state: "open", per_page: 100
+            });
+            const incident = open.data.find(i => i.title === title);
+
+            async function telegram(message) {
+              const token = process.env.TELEGRAM_BOT_TOKEN;
+              const chat = process.env.TELEGRAM_CHAT_ID;
+              if (!token || !chat) {
+                core.warning("Telegram secrets are not configured in GitHub; incident is recorded in GitHub only.");
+                return;
+              }
+              const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ chat_id: chat, text: message })
+              });
+              if (!response.ok) throw new Error(`Telegram notification failed: HTTP ${response.status}`);
+            }
+
+            if (process.env.HEALTHY === "true") {
+              if (incident) {
+                await github.rest.issues.update({
+                  owner, repo, issue_number: incident.number, state: "closed",
+                  state_reason: "completed"
+                });
+                await telegram("NORA WATCHDOG: Scanner recovery confirmed. The health endpoint is healthy again. This is a system-status notice, not a trading signal.");
+                core.info(`Recovered; closed incident #${incident.number}.`);
+              } else {
+                core.info("Nora scanner is healthy; no open incident.");
+              }
+            } else {
+              if (!incident) {
+                const created = await github.rest.issues.create({
+                  owner, repo, title,
+                  body: [
+                    "The independent watchdog detected that Nora's scanner health endpoint is unhealthy.",
+                    "",
+                    "Endpoint: https://nora-forex-alert.onrender.com/health",
+                    "The watchdog checks every five minutes. This issue stays open until a later check confirms recovery.",
+                    "",
+                    "This is an operational alert, not a trading signal."
+                  ].join("\n")
+                });
+                await telegram("🚨 NORA WATCHDOG ALERT: The scanner health check failed. Nora may have stopped scanning or reported market errors. The independent monitor has opened incident #" + created.data.number + ".");
+                core.error(`Scanner unhealthy; opened incident #${created.data.number}.`);
+              } else {
+                core.warning(`Scanner remains unhealthy; incident #${incident.number} is already open. No duplicate alert sent.`);
+              }
+            }
