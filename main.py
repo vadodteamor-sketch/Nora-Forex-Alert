@@ -545,6 +545,7 @@ def format_signal(market, signal):
 
 
 def bot_loop():
+    global state_storage_ready
     while not load_signal_state():
         log.error("Nora paused: durable signal history is unavailable; retrying in 60 seconds")
         time.sleep(60)
