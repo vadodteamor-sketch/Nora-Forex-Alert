@@ -292,33 +292,33 @@ def calculate_signal(symbol, interval, df=None):
     rsi = float(current["rsi"])
     atr_value = float(atr)
 
-    # Setup 1: the original confirmed EMA crossover (primary setup).
+    # Setup 1: confirmed EMA crossover. Slightly wider RSI bands
+    # allow valid momentum without accepting very stretched conditions.
     if (
         previous["ema20"] <= previous["ema50"]
         and current["ema20"] > current["ema50"]
-        and 50 < rsi < 68
+        and 48 < rsi < 72
     ):
         direction, setup = "BUY", "EMA_CROSS"
     elif (
         previous["ema20"] >= previous["ema50"]
         and current["ema20"] < current["ema50"]
-        and 32 < rsi < 50
+        and 28 < rsi < 52
     ):
         direction, setup = "SELL", "EMA_CROSS"
 
-    # Setup 2: trend continuation after a pullback (secondary setup).
-    # Require trend alignment, a recent touch near EMA20, and a close
-    # beyond the previous candle's high/low to avoid guessing reversals.
-    recent = df.iloc[-4:-1]
-    if direction is None and len(recent) == 3:
-        bullish_trend = current["ema20"] > current["ema50"]
-        bearish_trend = current["ema20"] < current["ema50"]
+    bullish_trend = current["ema20"] > current["ema50"]
+    bearish_trend = current["ema20"] < current["ema50"]
 
+    # Setup 2: trend continuation after a broader pullback.
+    # Check the last five completed candles and allow a 0.35 ATR EMA20 zone.
+    recent = df.iloc[-6:-1]
+    if direction is None and len(recent) == 5:
         had_bullish_pullback = (
-            recent["low"] <= recent["ema20"] + 0.15 * atr_value
+            recent["low"] <= recent["ema20"] + 0.35 * atr_value
         ).any()
         had_bearish_pullback = (
-            recent["high"] >= recent["ema20"] - 0.15 * atr_value
+            recent["high"] >= recent["ema20"] - 0.35 * atr_value
         ).any()
 
         if (
@@ -326,7 +326,7 @@ def calculate_signal(symbol, interval, df=None):
             and had_bullish_pullback
             and float(current["close"]) > float(previous["high"])
             and float(current["close"]) > float(current["ema20"])
-            and 50 < rsi < 68
+            and 48 < rsi < 72
         ):
             direction, setup = "BUY", "TREND_PULLBACK"
         elif (
@@ -334,9 +334,30 @@ def calculate_signal(symbol, interval, df=None):
             and had_bearish_pullback
             and float(current["close"]) < float(previous["low"])
             and float(current["close"]) < float(current["ema20"])
-            and 32 < rsi < 50
+            and 28 < rsi < 52
         ):
             direction, setup = "SELL", "TREND_PULLBACK"
+
+    # Setup 3: short consolidation breakout in the direction of the EMA trend.
+    # A close beyond the prior three-candle range must still be confirmed.
+    if direction is None and len(df) >= 5:
+        breakout_window = df.iloc[-4:-1]
+        range_high = float(breakout_window["high"].max())
+        range_low = float(breakout_window["low"].min())
+        if (
+            bullish_trend
+            and float(current["close"]) > range_high
+            and float(current["close"]) > float(current["ema20"])
+            and 50 < rsi < 70
+        ):
+            direction, setup = "BUY", "TREND_BREAKOUT"
+        elif (
+            bearish_trend
+            and float(current["close"]) < range_low
+            and float(current["close"]) < float(current["ema20"])
+            and 30 < rsi < 50
+        ):
+            direction, setup = "SELL", "TREND_BREAKOUT"
 
     if not direction:
         reasons = []
@@ -344,13 +365,13 @@ def calculate_signal(symbol, interval, df=None):
         bearish_trend = current["ema20"] < current["ema50"]
         if not (bullish_trend or bearish_trend):
             reasons.append("EMA_TREND_FLAT")
-        if bullish_trend and not (50 < rsi < 68):
+        if bullish_trend and not (48 < rsi < 72):
             reasons.append("BUY_RSI_OUT_OF_RANGE")
-        if bearish_trend and not (32 < rsi < 50):
+        if bearish_trend and not (28 < rsi < 52):
             reasons.append("SELL_RSI_OUT_OF_RANGE")
-        recent = df.iloc[-4:-1]
+        recent = df.iloc[-6:-1]
         if bullish_trend:
-            pullback = (recent["low"] <= recent["ema20"] + 0.15 * atr_value).any()
+            pullback = (recent["low"] <= recent["ema20"] + 0.35 * atr_value).any()
             breakout = float(current["close"]) > float(previous["high"])
             above_ema = float(current["close"]) > float(current["ema20"])
             if not pullback:
@@ -360,7 +381,7 @@ def calculate_signal(symbol, interval, df=None):
             if not above_ema:
                 reasons.append("CLOSE_NOT_ABOVE_EMA20")
         elif bearish_trend:
-            pullback = (recent["high"] >= recent["ema20"] - 0.15 * atr_value).any()
+            pullback = (recent["high"] >= recent["ema20"] - 0.35 * atr_value).any()
             breakout = float(current["close"]) < float(previous["low"])
             below_ema = float(current["close"]) < float(current["ema20"])
             if not pullback:
