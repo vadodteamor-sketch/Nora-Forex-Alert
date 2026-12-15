@@ -1,0 +1,21 @@
+databases:
+  - name: nora-signal-history
+    plan: free
+    region: oregon
+    databaseName: nora_signal_history
+    user: nora_signal_history_user
+
+services:
+  - type: web
+    name: Nora-Forex-Alert
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nora-signal-history
+          property: connectionString
