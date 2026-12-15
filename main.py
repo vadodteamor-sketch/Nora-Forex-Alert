@@ -32,7 +32,7 @@ MARKETS = [
     {"symbol": "BTC/USD", "interval": "1h", "label": "BTC/USD"},
 ]
 # Wait six minutes after each full scan cycle to stay within the free daily API quota.
-POLL_SECONDS = 360
+POLL_SECONDS = 900
 OUTPUT_SIZE = 150
 last_alerts = {}
 STATE_FILE = "nora_signal_state.json"
@@ -54,11 +54,25 @@ def load_signal_state():
         log.exception("Could not load signal tracker state")
 
 def save_signal_state():
+    # Atomic replacement prevents a partially written state file on interruption.
+    temp_file = STATE_FILE + ".tmp"
     try:
-        with open(STATE_FILE, "w", encoding="utf-8") as state_file:
-            json.dump({"counter": signal_counter, "open_signals": open_signals, "last_alerts": last_alerts}, state_file)
+        with open(temp_file, "w", encoding="utf-8") as state_file:
+            json.dump(
+                {"counter": signal_counter, "open_signals": open_signals, "last_alerts": last_alerts},
+                state_file,
+                ensure_ascii=False,
+            )
+            state_file.flush()
+            os.fsync(state_file.fileno())
+        os.replace(temp_file, STATE_FILE)
     except Exception:
         log.exception("Could not save signal tracker state")
+        try:
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
+        except OSError:
+            pass
 
 def register_signal(market, signal):
     global signal_counter
