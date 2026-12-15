@@ -39,6 +39,7 @@ STATE_FILE = "nora_signal_state.json"
 DATABASE_URL = os.getenv("DATABASE_URL")
 signal_counter = 0
 open_signals = []
+outcome_history = []
 state_storage_ready = False
 
 # Runtime health state: distinguishes a live HTTP server from a live scanner.
@@ -52,11 +53,12 @@ def state_payload():
     return {
         "counter": signal_counter,
         "open_signals": open_signals,
+        "outcome_history": outcome_history,
         "last_alerts": last_alerts,
     }
 
 def load_signal_state():
-    global signal_counter, open_signals, last_alerts, state_storage_ready
+    global signal_counter, open_signals, outcome_history, last_alerts, state_storage_ready
     if DATABASE_URL:
         try:
             import psycopg
@@ -79,6 +81,7 @@ def load_signal_state():
             state = row[0] if row else {}
             signal_counter = int(state.get("counter", 0))
             open_signals = state.get("open_signals", [])
+            outcome_history = state.get("outcome_history", [])
             last_alerts = state.get("last_alerts", {})
             state_storage_ready = True
             log.info("Loaded durable PostgreSQL tracker: counter=%s open=%s duplicate_keys=%s",
@@ -184,8 +187,9 @@ def register_signal(market, signal):
     return item
 
 def check_signal_outcomes(market, df):
-    global open_signals
+    global open_signals, outcome_history
     original_state = json.loads(json.dumps(open_signals))
+    original_history = json.loads(json.dumps(outcome_history))
     remaining = []
     for item in open_signals:
         if item["symbol"] != market["symbol"] or item["interval"] != market["interval"]:
@@ -245,6 +249,20 @@ def check_signal_outcomes(market, df):
                 "Result detected from closed candle data."
             )
             if send_telegram(result):
+                outcome_history.append({
+                    "number": item["number"],
+                    "symbol": item["symbol"],
+                    "label": item["label"],
+                    "interval": item["interval"],
+                    "direction": item["direction"],
+                    "entry": item["entry"],
+                    "stop_loss": item["stop_loss"],
+                    "take_profit": item["take_profit"],
+                    "outcome": outcome,
+                    "entry_candle": item["entry_candle"],
+                    "result_candle": outcome_candle,
+                })
+                outcome_history = outcome_history[-1000:]
                 log.info("Signal #%s closed: %s on candle %s", item["number"], outcome, outcome_candle)
             else:
                 remaining.append(item)
@@ -253,7 +271,8 @@ def check_signal_outcomes(market, df):
     open_signals = remaining
     if not save_signal_state():
         open_signals = original_state
-        log.error("Outcome tracker save failed; restored in-memory open list")
+        outcome_history = original_history
+        log.error("Outcome tracker save failed; restored in-memory open list and outcome history")
 
 
 def send_telegram(message):
@@ -692,6 +711,56 @@ def bot_loop():
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/metrics":
+            with status_lock:
+                completed = last_scan_completed_at
+                errors = list(last_scan_errors)
+                cycles = scan_cycle_count
+
+            closed = list(outcome_history)
+            wins = sum(1 for item in closed if item.get("outcome") == "TAKE_PROFIT")
+            losses = sum(1 for item in closed if item.get("outcome") == "STOP_LOSS")
+            decided = wins + losses
+            by_market = {}
+            for market in MARKETS:
+                key = market["symbol"] + " " + market["interval"]
+                market_results = [
+                    item for item in closed
+                    if item.get("symbol") == market["symbol"]
+                    and item.get("interval") == market["interval"]
+                ]
+                market_wins = sum(1 for item in market_results if item.get("outcome") == "TAKE_PROFIT")
+                market_losses = sum(1 for item in market_results if item.get("outcome") == "STOP_LOSS")
+                market_decided = market_wins + market_losses
+                by_market[key] = {
+                    "closed_signals": len(market_results),
+                    "take_profit": market_wins,
+                    "stop_loss": market_losses,
+                    "win_rate_percent": round(100 * market_wins / market_decided, 2) if market_decided else None,
+                    "open_signals": sum(1 for item in open_signals if item.get("symbol") == market["symbol"] and item.get("interval") == market["interval"]),
+                }
+            payload = {
+                "status": "ok",
+                "signals_registered_total": signal_counter,
+                "open_signals": len(open_signals),
+                "closed_signals": len(closed),
+                "take_profit": wins,
+                "stop_loss": losses,
+                "win_rate_percent": round(100 * wins / decided, 2) if decided else None,
+                "performance_note": "Win rate covers outcomes tracked after this update; null means no closed results yet.",
+                "outcomes_by_market": by_market,
+                "last_scan_completed_at": completed,
+                "scan_cycle_count": cycles,
+                "market_errors": errors,
+            }
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if self.path == "/health/live":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
