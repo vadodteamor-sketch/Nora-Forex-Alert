@@ -127,6 +127,10 @@ def calculate_signal(symbol, interval):
     ).mean().iloc[-1]
 
     if pd.isna(current["rsi"]) or pd.isna(atr) or atr <= 0:
+        log.info(
+            "Signal rejected: %s %s | candle=%s | reason=INDICATOR_NOT_READY | RSI=%s | ATR=%s",
+            symbol, interval, current["datetime"], current["rsi"], atr
+        )
         return None
 
     direction = None
@@ -180,15 +184,50 @@ def calculate_signal(symbol, interval):
         ):
             direction, setup = "SELL", "TREND_PULLBACK"
 
-    log.info(
-        "Signal check: %s %s | candle=%s | close=%.8f | EMA20=%.8f | EMA50=%.8f | RSI=%.2f | ATR=%.8f | setup=%s | decision=%s",
-        symbol, interval, current["datetime"], float(current["close"]),
-        float(current["ema20"]), float(current["ema50"]),
-        rsi, atr_value, setup or "NONE", direction or "NO_SIGNAL"
-    )
-
     if not direction:
+        reasons = []
+        bullish_trend = current["ema20"] > current["ema50"]
+        bearish_trend = current["ema20"] < current["ema50"]
+        if not (bullish_trend or bearish_trend):
+            reasons.append("EMA_TREND_FLAT")
+        if bullish_trend and not (50 < rsi < 68):
+            reasons.append("BUY_RSI_OUT_OF_RANGE")
+        if bearish_trend and not (32 < rsi < 50):
+            reasons.append("SELL_RSI_OUT_OF_RANGE")
+        recent = df.iloc[-4:-1]
+        if bullish_trend:
+            pullback = (recent["low"] <= recent["ema20"] + 0.15 * atr_value).any()
+            breakout = float(current["close"]) > float(previous["high"])
+            above_ema = float(current["close"]) > float(current["ema20"])
+            if not pullback:
+                reasons.append("NO_BULLISH_PULLBACK")
+            if not breakout:
+                reasons.append("NO_BULLISH_BREAKOUT")
+            if not above_ema:
+                reasons.append("CLOSE_NOT_ABOVE_EMA20")
+        elif bearish_trend:
+            pullback = (recent["high"] >= recent["ema20"] - 0.15 * atr_value).any()
+            breakout = float(current["close"]) < float(previous["low"])
+            below_ema = float(current["close"]) < float(current["ema20"])
+            if not pullback:
+                reasons.append("NO_BEARISH_PULLBACK")
+            if not breakout:
+                reasons.append("NO_BEARISH_BREAKOUT")
+            if not below_ema:
+                reasons.append("CLOSE_NOT_BELOW_EMA20")
+        log.info(
+            "Signal rejected: %s %s | candle=%s | reason=%s | close=%.8f | EMA20=%.8f | EMA50=%.8f | RSI=%.2f | ATR=%.8f",
+            symbol, interval, current["datetime"],
+            ",".join(reasons) if reasons else "NO_SETUP_CONFIRMED",
+            float(current["close"]), float(current["ema20"]),
+            float(current["ema50"]), rsi, atr_value
+        )
         return None
+
+    log.info(
+        "Signal approved: %s %s | candle=%s | setup=%s | direction=%s | RSI=%.2f",
+        symbol, interval, current["datetime"], setup, direction, rsi
+    )
 
     price = float(current["close"])
     stop_distance = 1.5 * float(atr)
@@ -252,25 +291,6 @@ def bot_loop():
     ):
         log.info("Telegram startup test sent successfully")
 
-    # Send one clearly labeled simulated alert to verify the complete
-    # signal-message formatting and Telegram delivery path. Never a trade signal.
-    simulated_test_message = (
-        "NORA MARKET ALERT — SIMULATION TEST\n\n"
-        "Market: EUR/USD\n"
-        "Signal: BUY (SIMULATED)\n"
-        "Timeframe: 5min\n"
-        "Price: TEST VALUE 1.08000\n"
-        "RSI(14): 55.00 (TEST)\n"
-        "ATR(14): 0.00012 (TEST)\n"
-        "Stop Loss: TEST ONLY\n"
-        "Take Profit: TEST ONLY\n"
-        "Candle time: TEST ONLY\n\n"
-        "SIMULATION ONLY — NOT A LIVE MARKET SIGNAL.\n"
-        "Do not place a trade from this message. No automatic trading."
-    )
-    if send_telegram(simulated_test_message):
-        log.info("Telegram simulated signal-format test sent successfully")
-
     while True:
         for market in MARKETS:
             try:
@@ -282,10 +302,22 @@ def bot_loop():
                         if send_telegram(format_signal(market, signal)):
                             last_alerts[key] = alert_id
                             log.info(
-                                "Signal sent: %s %s %s",
+                                "Signal sent: %s %s %s | candle=%s | setup=%s",
                                 market["symbol"], market["interval"],
-                                signal["direction"],
+                                signal["direction"], signal["time"], signal["setup"]
                             )
+                        else:
+                            log.error(
+                                "Signal delivery failed; will retry: %s %s %s | candle=%s",
+                                market["symbol"], market["interval"],
+                                signal["direction"], signal["time"]
+                            )
+                    else:
+                        log.info(
+                            "Duplicate suppressed: %s %s %s | candle=%s",
+                            market["symbol"], market["interval"],
+                            signal["direction"], signal["time"]
+                        )
             except Exception:
                 log.exception(
                     "Market scan failed: %s %s",
