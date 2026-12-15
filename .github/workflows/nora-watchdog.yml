@@ -69,6 +69,9 @@ jobs:
                 });
                 await telegram("NORA WATCHDOG: Scanner recovery confirmed. The health endpoint is healthy again. This is a system-status notice, not a trading signal.");
                 core.info(`Recovered; closed incident #${incident.number}.`);
+              } else if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+                await telegram("✅ NORA WATCHDOG TEST: GitHub Secrets are working and Telegram delivery succeeded. Scanner health is healthy. This is a system test, not a trading signal.");
+                core.info("Manual Telegram test notification sent.");
               } else {
                 core.info("Nora scanner is healthy; no open incident.");
               }
