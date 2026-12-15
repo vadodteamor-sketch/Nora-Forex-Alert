@@ -26,7 +26,7 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 # Forex, gold, and Bitcoin streams.
 MARKETS = [
-    {"symbol": "EUR/USD", "interval": "5min", "label": "EUR/USD"},
+    {"symbol": "EUR/USD", "interval": "15min", "label": "EUR/USD"},
     {"symbol": "XAU/USD", "interval": "30min", "label": "Gold (XAU/USD)"},
     {"symbol": "BTC/USD", "interval": "15min", "label": "BTC/USD"},
     {"symbol": "BTC/USD", "interval": "1h", "label": "BTC/USD"},
@@ -436,7 +436,7 @@ def bot_loop():
     if send_telegram(
         "NORA MARKET ALERT\n\n"
         "Telegram connection test: SUCCESS.\n"
-        "Monitoring EUR/USD 5min, XAU/USD 30min, BTC/USD 15min and BTC/USD 1h.\n"
+        "Monitoring EUR/USD 15min, XAU/USD 30min, BTC/USD 15min and BTC/USD 1h.\n"
         "This is a test message, not a trading signal."
     ):
         log.info("Telegram startup test sent successfully")
