@@ -86,12 +86,20 @@ void PollBridge()
    int code = WebRequest("GET", url, headers, 5000, data, result, responseHeaders);
    if(code != 200) { Print("Nora bridge GET failed: HTTP ", code, " err=", GetLastError()); return; }
    string json = CharArrayToString(result);
-   string id = JsonValue(json, "id");
+   // The bridge wraps the payload as {"signal": {...}}; ignore an empty queue.
+   int signalPos = StringFind(json, "\"signal\":");
+   if(signalPos < 0) return;
+   int objectStart = StringFind(json, "{", signalPos);
+   if(objectStart < 0) return;
+   int objectEnd = StringFind(json, "}", objectStart);
+   if(objectEnd < 0) return;
+   string signalJson = StringSubstr(json, objectStart, objectEnd - objectStart + 1);
+   string id = JsonValue(signalJson, "id");
    if(id == "" || AlreadyProcessed(id)) return;
-   string symbolRaw = JsonValue(json, "symbol");
-   string direction = JsonValue(json, "direction");
-   double sl = StringToDouble(JsonValue(json, "stop_loss"));
-   double tp = StringToDouble(JsonValue(json, "take_profit"));
+   string symbolRaw = JsonValue(signalJson, "symbol");
+   string direction = JsonValue(signalJson, "direction");
+   double sl = StringToDouble(JsonValue(signalJson, "stop_loss"));
+   double tp = StringToDouble(JsonValue(signalJson, "take_profit"));
    string symbol = ResolveSymbol(symbolRaw);
    if(symbol == "" || (direction != "BUY" && direction != "SELL") || sl <= 0 || tp <= 0)
    {
