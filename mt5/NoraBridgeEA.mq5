@@ -71,7 +71,14 @@ double CalculateVolume(string symbol, ENUM_ORDER_TYPE type, double entry, double
    double volume = MathFloor((riskMoney / lossOneLot) / step) * step;
    volume = MathMin(volume, maxVol);
    if(volume < minVol) return 0.0;
-   return NormalizeDouble(volume, 2);
+   int volumeDigits = 0;
+   double scaledStep = step;
+   while(volumeDigits < 8 && MathAbs(scaledStep - MathRound(scaledStep)) > 0.00000001)
+   {
+      scaledStep *= 10.0;
+      volumeDigits++;
+   }
+   return NormalizeDouble(volume, volumeDigits);
 }
 
 void PollBridge()
@@ -156,14 +163,21 @@ void PollBridge()
    string comment = StringSubstr(id, 0, 30);
    bool ok = (direction == "BUY") ? trade.Buy(volume, symbol, 0.0, sl, tp, comment)
                                   : trade.Sell(volume, symbol, 0.0, sl, tp, comment);
-   if(ok)
+   uint retcode = trade.ResultRetcode();
+   if(ok && (retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_DONE_PARTIAL))
    {
       lastProcessedId = id;
-      ReportResult(id, "executed", "Order accepted; retcode=" + IntegerToString((int)trade.ResultRetcode()));
+      ReportResult(id, "executed", "Trade completed; retcode=" + IntegerToString((int)retcode));
+   }
+   else if(ok && retcode == TRADE_RETCODE_PLACED)
+   {
+      lastProcessedId = id;
+      ReportResult(id, "placed", "Broker accepted order placement; fill not yet confirmed");
    }
    else
    {
-      ReportResult(id, "failed", "OrderSend failed; retcode=" + IntegerToString((int)trade.ResultRetcode()));
+      lastProcessedId = id;
+      ReportResult(id, "failed", "Trade not confirmed; retcode=" + IntegerToString((int)retcode));
    }
 }
 
