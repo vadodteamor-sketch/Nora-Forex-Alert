@@ -576,8 +576,6 @@ def format_signal(market, signal):
         f"Setup: {signal['setup']}\n"
         f"Timeframe: {market['interval']}\n"
         f"Price: {signal['price']:.{price_digits}f}\n"
-        f"RSI(14): {signal['rsi']:.2f}\n"
-        f"ATR(14): {signal['atr']:.{price_digits}f}\n"
         f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\n"
         f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\n"
         f"Candle time (Iran / Tehran): {candle_iran}\n"
