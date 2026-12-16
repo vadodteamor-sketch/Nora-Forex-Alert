@@ -244,7 +244,6 @@ def check_signal_outcomes(market, df):
                 f"Stop Loss: {float(item['stop_loss']):.5f}\n"
                 f"Take Profit: {float(item['take_profit']):.5f}\n"
                 f"Result candle (Iran / Tehran): {outcome_tehran}\n"
-                f"Result candle (UTC): {outcome_candle}\n\n"
                 "Result detected from closed candle data."
             )
             if send_telegram(result):
@@ -558,7 +557,7 @@ def calculate_signal(symbol, interval, df=None):
 
 def format_signal(market, signal):
     price_digits = 5 if market["symbol"] == "EUR/USD" else 2
-    # Twelve Data timestamps are requested in UTC; show both UTC and Iran time.
+    # Twelve Data timestamps are requested in UTC; show only Iran time in Telegram alerts.
     candle_utc = datetime.strptime(
         signal["time"], "%Y-%m-%d %H:%M:%S"
     ).replace(tzinfo=timezone.utc)
@@ -579,7 +578,6 @@ def format_signal(market, signal):
         f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\n"
         f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\n"
         f"Candle time (Iran / Tehran): {candle_iran}\n"
-        f"Candle time (UTC): {signal['time']}\n\n"
         "Experimental alert only. Levels are estimates, not guarantees. "
         "No automatic trading."
     )
