@@ -273,6 +273,41 @@ def check_signal_outcomes(market, df):
         log.error("Outcome tracker save failed; restored in-memory open list and outcome history")
 
 
+def forward_signal_to_mt5_bridge(tracked):
+    """Send a newly confirmed Telegram signal to the authenticated MT5 bridge."""
+    bridge_url = os.getenv("BRIDGE_URL", "").rstrip("/")
+    bridge_token = os.getenv("BRIDGE_API_TOKEN", "")
+    if not bridge_url or not bridge_token:
+        log.warning("MT5 bridge is not configured; signal remains Telegram-only")
+        return False
+    try:
+        candle_time = datetime.strptime(
+            tracked["entry_candle"], "%Y-%m-%d %H:%M:%S"
+        ).replace(tzinfo=timezone.utc)
+        payload = {
+            "id": tracked["number"],
+            "symbol": tracked["symbol"],
+            "timeframe": tracked["interval"],
+            "direction": tracked["direction"],
+            "entry": tracked["entry"],
+            "stop_loss": tracked["stop_loss"],
+            "take_profit": tracked["take_profit"],
+            "issued_at": int(candle_time.timestamp()),
+        }
+        response = requests.post(
+            bridge_url + "/signal",
+            json=payload,
+            headers={"Authorization": "Bearer " + bridge_token},
+            timeout=8,
+        )
+        response.raise_for_status()
+        log.info("Signal #%s forwarded to MT5 bridge", tracked["number"])
+        return True
+    except Exception as exc:
+        log.error("MT5 bridge handoff failed for #%s: %s", tracked["number"], exc)
+        return False
+
+
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
         log.error("Telegram credentials are missing")
@@ -658,6 +693,7 @@ def bot_loop():
                                     tracked["number"]
                                 )
                             send_signal_sound()
+                            forward_signal_to_mt5_bridge(tracked)
                             log.info(
                                 "Signal sent and tracked: #%s %s %s %s | candle=%s | setup=%s",
                                 tracked["number"], market["symbol"], market["interval"],
