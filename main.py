@@ -301,6 +301,15 @@ def forward_signal_to_mt5_bridge(tracked):
         candle_time = datetime.strptime(
             tracked["entry_candle"], "%Y-%m-%d %H:%M:%S"
         ).replace(tzinfo=timezone.utc)
+        max_age = {"5min": 900, "15min": 2100, "1h": 7200}
+        age_seconds = (datetime.now(timezone.utc) - candle_time).total_seconds()
+        allowed_age = max_age.get(tracked["interval"])
+        if allowed_age is None or age_seconds < -60 or age_seconds > allowed_age:
+            log.info(
+                "MT5 bridge retry skipped for #%s: signal is outside freshness window (age=%.0fs)",
+                tracked["number"], age_seconds
+            )
+            return False
         payload = {
             "id": tracked["number"],
             "symbol": tracked["symbol"],
@@ -318,7 +327,14 @@ def forward_signal_to_mt5_bridge(tracked):
             timeout=8,
         )
         response.raise_for_status()
-        log.info("Signal #%s forwarded to MT5 bridge", tracked["number"])
+        try:
+            bridge_result = response.json()
+        except ValueError:
+            bridge_result = {}
+        log.info(
+            "Signal #%s accepted by durable MT5 queue | duplicate=%s",
+            tracked["number"], bridge_result.get("duplicate", "unknown")
+        )
         return True
     except Exception as exc:
         log.error("MT5 bridge handoff failed for #%s: %s", tracked["number"], exc)
@@ -671,6 +687,12 @@ def bot_loop():
             log.error("Nora scan paused because durable state is not ready")
             time.sleep(60)
             continue
+        # Retry any still-fresh tracked signals that may have missed the bridge
+        # during a temporary network outage. The queue's primary key makes this
+        # safe and idempotent even if the previous POST succeeded but its reply was lost.
+        for pending_bridge_signal in list(open_signals):
+            forward_signal_to_mt5_bridge(pending_bridge_signal)
+
         for market in MARKETS:
             try:
                 candles = get_candles(market["symbol"], market["interval"])
