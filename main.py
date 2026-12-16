@@ -710,6 +710,57 @@ def bot_loop():
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/alerts":
+            # Expose configured markets and tracked alerts separately from /health.
+            with status_lock:
+                completed = last_scan_completed_at
+                errors = list(last_scan_errors)
+                cycles = scan_cycle_count
+
+            # Snapshot mutable signal state before serializing the response.
+            tracked_state = json.loads(json.dumps({
+                "open_signals": open_signals,
+                "recent_outcomes": outcome_history[-20:],
+            }))
+            active_markets = []
+            for market in MARKETS:
+                market_key = market["symbol"] + " " + market["interval"]
+                market_error = next(
+                    (error for error in errors if error.startswith(market_key)),
+                    None,
+                )
+                active_markets.append({
+                    "symbol": market["symbol"],
+                    "label": market["label"],
+                    "timeframe": market["interval"],
+                    "status": "error" if market_error else "active",
+                    "last_error": market_error,
+                    "open_signal_count": sum(
+                        1 for item in tracked_state["open_signals"]
+                        if item.get("symbol") == market["symbol"]
+                        and item.get("interval") == market["interval"]
+                    ),
+                })
+
+            payload = {
+                "status": "ok",
+                "scanner": "running" if completed else "starting",
+                "last_scan_completed_at": completed,
+                "scan_cycle_count": cycles,
+                "market_errors": errors,
+                "monitored_markets": active_markets,
+                "open_signals": tracked_state["open_signals"],
+                "open_signal_count": len(tracked_state["open_signals"]),
+                "recent_outcomes": tracked_state["recent_outcomes"],
+            }
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if self.path == "/metrics":
             with status_lock:
                 completed = last_scan_completed_at
