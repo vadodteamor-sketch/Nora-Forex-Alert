@@ -87,11 +87,12 @@ class Handler(BaseHTTPRequestHandler):
                 return send_json(self, 400, {"error": "invalid_buy_levels"})
             if data["direction"] == "SELL" and not (tp < entry < sl):
                 return send_json(self, 400, {"error": "invalid_sell_levels"})
+            signal_id = str(data["id"])
             with lock:
-                if data["id"] in known_ids:
+                if signal_id in known_ids:
                     return send_json(self, 200, {"accepted": True, "duplicate": True})
                 item = {
-                    "id": str(data["id"]), "symbol": str(data["symbol"]),
+                    "id": signal_id, "symbol": str(data["symbol"]),
                     "timeframe": str(data["timeframe"]), "direction": data["direction"],
                     "entry": entry, "stop_loss": sl, "take_profit": tp,
                     "issued_at": time.time(), "status": "pending",
