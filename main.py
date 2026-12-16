@@ -75,6 +75,23 @@ def load_signal_state():
                     VALUES (1, '{"counter":0,"open_signals":[],"last_alerts":{}}'::jsonb)
                     ON CONFLICT (id) DO NOTHING
                 """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS nora_mt5_queue (
+                        signal_id TEXT PRIMARY KEY,
+                        payload JSONB NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        lease_until TIMESTAMPTZ,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        result JSONB
+                    )
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS nora_mt5_queue_pending_idx
+                    ON nora_mt5_queue (status, created_at)
+                """)
                 row = conn.execute(
                     "SELECT payload FROM nora_signal_state WHERE id = 1"
                 ).fetchone()
@@ -742,6 +759,59 @@ def bot_loop():
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ("/mt5/next", "/mt5/results", "/mt5/queue-status"):
+            if self.headers.get("Authorization", "") != f"Bearer {os.getenv('BRIDGE_API_TOKEN', '')}" or not os.getenv("BRIDGE_API_TOKEN"):
+                return self._mt5_send(401, {"error": "unauthorized"})
+            if not DATABASE_URL:
+                return self._mt5_send(503, {"error": "database_unavailable"})
+            try:
+                import psycopg
+                with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                    if self.path == "/mt5/next":
+                        with conn.transaction():
+                            row = conn.execute("""
+                                SELECT signal_id, payload
+                                FROM nora_mt5_queue
+                                WHERE status = 'pending'
+                                   OR (status = 'claimed' AND lease_until <= NOW())
+                                ORDER BY created_at ASC
+                                FOR UPDATE SKIP LOCKED
+                                LIMIT 1
+                            """).fetchone()
+                            payload = None
+                            if row:
+                                conn.execute("""
+                                    UPDATE nora_mt5_queue
+                                    SET status = 'claimed',
+                                        attempts = attempts + 1,
+                                        lease_until = NOW() + INTERVAL '90 seconds',
+                                        updated_at = NOW()
+                                    WHERE signal_id = %s
+                                """, (row[0],))
+                                payload = row[1] if isinstance(row[1], dict) else json.loads(row[1])
+                                payload["id"] = row[0]
+                        return self._mt5_send(200, {"signal": payload})
+                    if self.path == "/mt5/results":
+                        rows = conn.execute("""
+                            SELECT signal_id, status, result, updated_at
+                            FROM nora_mt5_queue
+                            WHERE result IS NOT NULL
+                            ORDER BY updated_at DESC
+                            LIMIT 50
+                        """).fetchall()
+                        items = []
+                        for row in rows:
+                            result = row[2] if isinstance(row[2], dict) else json.loads(row[2])
+                            items.append({"id": row[0], "status": row[1], "details": result.get("details", ""), "received_at": result.get("received_at")})
+                        return self._mt5_send(200, {"results": items})
+                    counts = conn.execute("""
+                        SELECT status, COUNT(*) FROM nora_mt5_queue GROUP BY status
+                    """).fetchall()
+                    return self._mt5_send(200, {"status": "ok", "queue": {row[0]: row[1] for row in counts}})
+            except Exception:
+                log.exception("MT5 durable queue request failed")
+                return self._mt5_send(503, {"error": "queue_unavailable"})
+
         if self.path == "/alerts":
             # Expose configured markets and tracked alerts separately from /health.
             with status_lock:
@@ -883,6 +953,92 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_response(200 if healthy else 503)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path not in ("/mt5/signal", "/mt5/result"):
+            return self._mt5_send(404, {"error": "not_found"})
+        if self.headers.get("Authorization", "") != f"Bearer {os.getenv('BRIDGE_API_TOKEN', '')}" or not os.getenv("BRIDGE_API_TOKEN"):
+            return self._mt5_send(401, {"error": "unauthorized"})
+        if not DATABASE_URL:
+            return self._mt5_send(503, {"error": "database_unavailable"})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size < 2 or size > 16384:
+                return self._mt5_send(413, {"error": "invalid_body_size"})
+            data = json.loads(self.rfile.read(size).decode("utf-8"))
+        except Exception:
+            return self._mt5_send(400, {"error": "invalid_json"})
+
+        try:
+            import psycopg
+            if self.path == "/mt5/signal":
+                required = ("id", "symbol", "timeframe", "direction", "entry", "stop_loss", "take_profit", "issued_at")
+                if any(key not in data for key in required):
+                    return self._mt5_send(400, {"error": "missing_fields"})
+                max_age = {"5min": 900, "15min": 2100, "1h": 7200}
+                if data["timeframe"] not in max_age:
+                    return self._mt5_send(400, {"error": "unsupported_timeframe"})
+                try:
+                    issued_at = float(data["issued_at"])
+                    entry, sl, tp = (float(data[key]) for key in ("entry", "stop_loss", "take_profit"))
+                except (TypeError, ValueError):
+                    return self._mt5_send(400, {"error": "invalid_signal_values"})
+                now_ts = time.time()
+                if issued_at <= 0 or issued_at > now_ts + 60:
+                    return self._mt5_send(400, {"error": "invalid_issued_at"})
+                if now_ts - issued_at > max_age[data["timeframe"]]:
+                    return self._mt5_send(409, {"error": "stale_signal"})
+                if data["direction"] not in ("BUY", "SELL") or min(entry, sl, tp) <= 0 or len(str(data["id"])) > 100:
+                    return self._mt5_send(400, {"error": "invalid_signal"})
+                if data["direction"] == "BUY" and not (sl < entry < tp):
+                    return self._mt5_send(400, {"error": "invalid_buy_levels"})
+                if data["direction"] == "SELL" and not (tp < entry < sl):
+                    return self._mt5_send(400, {"error": "invalid_sell_levels"})
+                payload = {
+                    "symbol": str(data["symbol"]), "timeframe": str(data["timeframe"]),
+                    "direction": data["direction"], "entry": entry, "stop_loss": sl,
+                    "take_profit": tp, "issued_at": int(issued_at)
+                }
+                with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                    row = conn.execute("""
+                        INSERT INTO nora_mt5_queue (signal_id, payload)
+                        VALUES (%s, %s::jsonb)
+                        ON CONFLICT (signal_id) DO NOTHING
+                        RETURNING signal_id
+                    """, (str(data["id"]), json.dumps(payload))).fetchone()
+                if row:
+                    log.info("MT5 signal durably queued: %s", data["id"])
+                    return self._mt5_send(202, {"accepted": True, "duplicate": False})
+                return self._mt5_send(200, {"accepted": True, "duplicate": True})
+
+            signal_id = str(data.get("id", ""))
+            status = str(data.get("status", ""))
+            if not signal_id or status not in ("executed", "placed", "rejected", "failed", "dry_run"):
+                return self._mt5_send(400, {"error": "invalid_result"})
+            result_payload = {"status": status, "details": str(data.get("details", ""))[:500], "received_at": time.time()}
+            with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                row = conn.execute("""
+                    UPDATE nora_mt5_queue
+                    SET status = 'completed', result = %s::jsonb,
+                        lease_until = NULL, updated_at = NOW()
+                    WHERE signal_id = %s
+                    RETURNING signal_id
+                """, (json.dumps(result_payload), signal_id)).fetchone()
+            if not row:
+                return self._mt5_send(404, {"error": "signal_not_found"})
+            return self._mt5_send(200, {"recorded": True})
+        except Exception:
+            log.exception("MT5 durable queue write failed")
+            return self._mt5_send(503, {"error": "queue_unavailable"})
+
+    def _mt5_send(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
