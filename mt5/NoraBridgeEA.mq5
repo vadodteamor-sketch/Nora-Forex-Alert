@@ -157,6 +157,7 @@ void ReportResult(string id, string status, string details)
    string body = "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"details\":\"" + details + "\"}";
    char post[], result[];
    StringToCharArray(body, post, 0, WHOLE_ARRAY, CP_UTF8);
+   if(ArraySize(post) > 0) ArrayResize(post, ArraySize(post) - 1); // omit terminating NUL from JSON body
    string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + BridgeToken + "\r\n";
    string responseHeaders;
    WebRequest("POST", url, headers, 5000, post, result, responseHeaders);
