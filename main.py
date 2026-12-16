@@ -288,6 +288,9 @@ def forward_signal_to_mt5_bridge(tracked):
         "entry": tracked["entry"],
         "stop_loss": tracked["stop_loss"],
         "take_profit": tracked["take_profit"],
+        "issued_at": int(datetime.strptime(
+            tracked["entry_candle"], "%Y-%m-%d %H:%M:%S"
+        ).replace(tzinfo=timezone.utc).timestamp()),
     }
     try:
         response = requests.post(
