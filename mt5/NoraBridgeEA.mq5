@@ -114,6 +114,20 @@ void PollBridge()
       lastProcessedId = id;
       return;
    }
+   long issuedAt = (long)StringToInteger(JsonValue(signalJson, "issued_at"));
+   string timeframe = JsonValue(signalJson, "timeframe");
+   int maxAgeSeconds = 0;
+   if(timeframe == "5min") maxAgeSeconds = 900;
+   else if(timeframe == "15min") maxAgeSeconds = 2100;
+   else if(timeframe == "1h") maxAgeSeconds = 7200;
+   long signalAge = (long)TimeGMT() - issuedAt;
+   if(issuedAt <= 0 || maxAgeSeconds <= 0 || signalAge < -60 || signalAge > maxAgeSeconds)
+   {
+      ReportResult(id, "rejected", "Stale or invalid signal timestamp; no order sent");
+      lastProcessedId = id;
+      Print("Nora safety block: stale/invalid signal ", id, " age=", signalAge);
+      return;
+   }
    if(!EnableTrading)
    {
       Print("Nora DRY RUN: ", id, " ", symbol, " ", direction, " SL=", sl, " TP=", tp);
