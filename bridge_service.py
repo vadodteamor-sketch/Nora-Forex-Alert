@@ -72,9 +72,21 @@ class Handler(BaseHTTPRequestHandler):
             return send_json(self, 400, {"error": "invalid_json"})
 
         if self.path == "/signal":
-            required = ("id", "symbol", "timeframe", "direction", "entry", "stop_loss", "take_profit")
+            required = ("id", "symbol", "timeframe", "direction", "entry", "stop_loss", "take_profit", "issued_at")
             if any(k not in data for k in required):
                 return send_json(self, 400, {"error": "missing_fields"})
+            max_age_by_timeframe = {"5min": 900, "15min": 2100, "1h": 7200}
+            if data["timeframe"] not in max_age_by_timeframe:
+                return send_json(self, 400, {"error": "unsupported_timeframe"})
+            try:
+                issued_at = float(data["issued_at"])
+            except (TypeError, ValueError):
+                return send_json(self, 400, {"error": "invalid_issued_at"})
+            now = time.time()
+            if issued_at <= 0 or issued_at > now + 60:
+                return send_json(self, 400, {"error": "invalid_issued_at"})
+            if now - issued_at > max_age_by_timeframe[data["timeframe"]]:
+                return send_json(self, 409, {"error": "stale_signal"})
             if data["direction"] not in ("BUY", "SELL"):
                 return send_json(self, 400, {"error": "invalid_direction"})
             try:
@@ -95,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
                     "id": signal_id, "symbol": str(data["symbol"]),
                     "timeframe": str(data["timeframe"]), "direction": data["direction"],
                     "entry": entry, "stop_loss": sl, "take_profit": tp,
-                    "issued_at": time.time(), "status": "pending",
+                    "issued_at": int(issued_at), "status": "pending",
                     "lease_until": 0, "attempts": 0,
                 }
                 queue.append(item)
