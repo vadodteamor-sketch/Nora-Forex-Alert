@@ -3,8 +3,7 @@
 Alert-only market scanner using Twelve Data and Telegram.
 
 ## Markets monitored
-- EUR/USD — 15-minute candles
-- XAU/USD — 30-minute candles
+- EUR/USD — 5-minute candles
 - BTC/USD — 15-minute candles
 - BTC/USD — 1-hour candles
 
@@ -17,7 +16,7 @@ Alert-only market scanner using Twelve Data and Telegram.
 - Sends Telegram alerts only; it does not place trades
 
 ## Scan frequency
-The scanner checks all four market/timeframe combinations approximately every 15 minutes. This reduces Twelve Data API usage to roughly 384 time-series requests per day, excluding retries.
+The scanner checks three market/timeframe combinations approximately every six minutes. This is roughly 720 time-series requests per day before retries, leaving a small buffer under an 800-credit/day free allowance. The EUR/USD 5-minute feed may be processed with a delay of up to one scan interval.
 
 ## Required environment variables
 Set these privately in Render:
