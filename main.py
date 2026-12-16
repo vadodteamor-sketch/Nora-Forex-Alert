@@ -26,13 +26,13 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 # Forex, gold, and Bitcoin streams.
 MARKETS = [
-    {"symbol": "EUR/USD", "interval": "15min", "label": "EUR/USD"},
-    {"symbol": "XAU/USD", "interval": "30min", "label": "Gold (XAU/USD)"},
+    {"symbol": "EUR/USD", "interval": "5min", "label": "EUR/USD"},
     {"symbol": "BTC/USD", "interval": "15min", "label": "BTC/USD"},
     {"symbol": "BTC/USD", "interval": "1h", "label": "BTC/USD"},
 ]
-# Wait six minutes after each full scan cycle to stay within the free daily API quota.
-POLL_SECONDS = 900
+# Three requests per cycle, approximately every six minutes: about 720/day.
+# This leaves a small buffer under an 800-credit/day free API allowance.
+POLL_SECONDS = 360
 OUTPUT_SIZE = 150
 last_alerts = {}
 STATE_FILE = "nora_signal_state.json"
@@ -144,8 +144,7 @@ def save_signal_state():
 
 def stable_signal_number(market, signal):
     market_codes = {
-        ("EUR/USD", "15min"): "E15",
-        ("XAU/USD", "30min"): "G30",
+        ("EUR/USD", "5min"): "E05",
         ("BTC/USD", "15min"): "B15",
         ("BTC/USD", "1h"): "B1H",
     }
@@ -599,7 +598,7 @@ def bot_loop():
     if send_telegram(
         "NORA MARKET ALERT\n\n"
         "Telegram connection test: SUCCESS.\n"
-        "Monitoring EUR/USD 15min, XAU/USD 30min, BTC/USD 15min and BTC/USD 1h.\n"
+        "Monitoring EUR/USD 5min, BTC/USD 15min and BTC/USD 1h.\n"
         "This is a test message, not a trading signal."
     ):
         log.info("Telegram startup test sent successfully")
