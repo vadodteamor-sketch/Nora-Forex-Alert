@@ -114,6 +114,14 @@ void PollBridge()
       lastProcessedId = id;
       return;
    }
+   // Hard safety gate: this EA is demo-only even if EnableTrading is switched on.
+   if((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
+   {
+      ReportResult(id, "rejected", "Trading blocked: demo account required");
+      lastProcessedId = id;
+      Print("Nora safety block: trading is permitted on demo accounts only.");
+      return;
+   }
    int openCount = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
