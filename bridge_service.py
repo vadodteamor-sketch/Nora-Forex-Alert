@@ -109,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
 
         signal_id = str(data.get("id", ""))
         status = str(data.get("status", ""))
-        if not signal_id or status not in ("executed", "rejected", "failed", "dry_run"):
+        if not signal_id or status not in ("executed", "placed", "rejected", "failed", "dry_run"):
             return send_json(self, 400, {"error": "invalid_result"})
         with lock:
             item = next((x for x in queue if x["id"] == signal_id), None)
