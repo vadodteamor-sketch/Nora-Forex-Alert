@@ -370,7 +370,9 @@ def handle_telegram_callback(callback):
             if parts[1] == "approve":
                 row = conn.execute("""
                     UPDATE nora_mt5_queue
-                    SET status = 'pending', updated_at = NOW()
+                    SET status = 'pending',
+                        payload = jsonb_set(payload, '{approval}', '"approved"'::jsonb),
+                        updated_at = NOW()
                     WHERE signal_id = %s AND status = 'awaiting_approval'
                       AND EXTRACT(EPOCH FROM NOW()) - (payload->>'issued_at')::double precision
                           <= CASE payload->>'timeframe'
@@ -874,8 +876,9 @@ class HealthHandler(BaseHTTPRequestHandler):
                             row = conn.execute("""
                                 SELECT signal_id, payload
                                 FROM nora_mt5_queue
-                                WHERE status = 'pending'
-                                   OR (status = 'claimed' AND lease_until <= NOW())
+                                WHERE (status = 'pending' AND payload->>'approval' = 'approved')
+                                   OR (status = 'claimed' AND payload->>'approval' = 'approved'
+                                       AND lease_until <= NOW())
                                 ORDER BY created_at ASC
                                 FOR UPDATE SKIP LOCKED
                                 LIMIT 1
