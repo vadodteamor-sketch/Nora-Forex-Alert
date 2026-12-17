@@ -79,7 +79,9 @@ void OnTimer()
    }
 
    int signalPos = StringFind(body,"\"signal\"");
-   if(signalPos < 0 || StringFind(body,"null",signalPos) == signalPos + 9)
+   int nullPos = StringFind(body,"null",signalPos);
+   int objectPos = StringFind(body,"{",signalPos);
+   if(signalPos < 0 || (nullPos >= 0 && (objectPos < 0 || nullPos < objectPos)))
    {
       Comment("NORA MT4 CONNECTOR\nConnected. No pending signal.\nRead-only mode.");
       return;
