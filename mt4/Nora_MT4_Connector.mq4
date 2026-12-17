@@ -4,7 +4,7 @@
 //+------------------------------------------------------------------+
 #property strict
 
-input string BridgeBaseUrl = "https://nora-forex-alert.onrender.com";
+input string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
 input string BridgeToken   = ""; // Enter BRIDGE_API_TOKEN privately in MT4 Inputs
 input int    PollSeconds   = 15;
 
@@ -51,7 +51,7 @@ void OnTimer()
       return;
    }
 
-   string url = BridgeBaseUrl + "/mt5/next";
+   string url = BridgeBaseUrl + "/next";
    string headers = "Authorization: Bearer " + BridgeToken + "\r\n";
    char postData[];
    char result[];
