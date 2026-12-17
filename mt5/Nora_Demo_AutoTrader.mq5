@@ -9,6 +9,8 @@ input string InpBridgeToken = ""; // Set locally in EA inputs; never commit a to
 input string InpEURUSDSymbol = "EURUSD";
 input string InpBTCUSDSymbol = "BTCUSD";
 input double InpRiskPercent = 0.25;       // Equity risk per trade.
+input double InpMaxLot = 0.10;              // Hard broker-independent volume cap.
+input int    InpMaxOpenPositions = 2;        // Across Nora magic number.
 input double InpDailyLossLimitPercent = 1.0;
 input double InpMaxEntryDeviationPercent = 0.20;
 input int    InpPollSeconds = 10;
@@ -108,8 +110,8 @@ double NormalizeVolume(const string symbol,double volume)
 {
    double step=SymbolInfoDouble(symbol,SYMBOL_VOLUME_STEP);
    double minv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN);
-   double maxv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MAX);
-   if(step<=0 || minv<=0 || maxv<=0) return 0.0;
+   double maxv=MathMin(SymbolInfoDouble(symbol,SYMBOL_VOLUME_MAX),InpMaxLot);
+   if(step<=0 || minv<=0 || maxv<minv) return 0.0;
    volume=MathFloor(volume/step)*step;
    volume=MathMax(minv,MathMin(maxv,volume));
    int digits=2;
@@ -136,6 +138,7 @@ bool CalculateRiskVolume(const string symbol,const bool is_buy,const double sl,d
    double minv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN);
    if(step<=0 || minv<=0) return false;
    raw=MathFloor(raw/step)*step;
+   raw=MathMin(raw,MathMin(SymbolInfoDouble(symbol,SYMBOL_VOLUME_MAX),InpMaxLot));
    if(raw<minv)
    {
       Print("Nora risk size is below broker minimum; trade skipped rather than increasing risk.");
@@ -219,6 +222,18 @@ void ProcessSignal(const string json)
       SendResult(id,"rejected","position_already_open_for_symbol");
       return;
    }
+   int nora_positions=0;
+   for(int i=PositionsTotal()-1;i>=0;i--)
+   {
+      ulong ticket=PositionGetTicket(i);
+      if(ticket>0 && PositionGetInteger(POSITION_MAGIC)==InpMagic)
+         nora_positions++;
+   }
+   if(nora_positions>=InpMaxOpenPositions)
+   {
+      SendResult(id,"rejected","max_open_positions_reached");
+      return;
+   }
 
    bool is_buy=(direction=="BUY");
    if(!is_buy && direction!="SELL")
@@ -295,7 +310,7 @@ int OnInit()
       Alert("Nora safety lock: this EA runs on DEMO accounts only. Initialization refused.");
       return INIT_FAILED;
    }
-   if(InpRiskPercent<=0 || InpRiskPercent>1.0 || InpDailyLossLimitPercent<=0 || InpDailyLossLimitPercent>3.0)
+   if(InpRiskPercent<=0 || InpRiskPercent>1.0 || InpMaxLot<=0 || InpMaxOpenPositions<1 || InpMaxOpenPositions>2 || InpDailyLossLimitPercent<=0 || InpDailyLossLimitPercent>3.0)
    {
       Print("Unsafe risk settings. Risk must be <=1% per trade and daily loss cap <=3%.");
       return INIT_PARAMETERS_INCORRECT;
