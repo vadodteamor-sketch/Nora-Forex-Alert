@@ -291,10 +291,7 @@ def check_signal_outcomes(market, df):
 
 
 def forward_signal_to_mt5_bridge(tracked):
-    """Forward only when explicitly enabled; default is approval-required / disabled."""
-    if os.getenv("MT5_AUTO_FORWARD", "false").strip().lower() not in ("1", "true", "yes", "on"):
-        log.info("MT5 handoff held for manual approval; auto-forward is disabled | signal #%s", tracked.get("number"))
-        return False
+    """Place a fresh signal in the approval-gated queue; never executes a trade."""
     bridge_url = os.getenv("BRIDGE_URL", "").rstrip("/")
     bridge_token = os.getenv("BRIDGE_API_TOKEN", "")
     if not bridge_url or not bridge_token:
@@ -344,7 +341,84 @@ def forward_signal_to_mt5_bridge(tracked):
         return False
 
 
-def send_telegram(message):
+def approval_keyboard(tracked):
+    signal_id = str(tracked.get("number", ""))
+    if not signal_id or len(signal_id) > 40:
+        return None
+    return {"inline_keyboard": [[
+        {"text": "✅ تأیید برای MT5 دمو", "callback_data": "nora:approve:" + signal_id},
+        {"text": "❌ رد سیگنال", "callback_data": "nora:reject:" + signal_id},
+    ]]}
+
+
+def handle_telegram_callback(callback):
+    message = callback.get("message") or {}
+    chat = message.get("chat") or {}
+    if str(chat.get("id", "")) != str(CHAT_ID):
+        log.warning("Ignored approval callback from an unconfigured chat")
+        return
+    parts = str(callback.get("data", "")).split(":")
+    if len(parts) != 3 or parts[0] != "nora" or parts[1] not in ("approve", "reject") or not parts[2].isdigit():
+        return
+    signal_id = parts[2]
+    if not DATABASE_URL:
+        log.error("Approval callback refused: database unavailable")
+        return
+    try:
+        import psycopg
+        with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+            if parts[1] == "approve":
+                row = conn.execute("""
+                    UPDATE nora_mt5_queue
+                    SET status = 'pending', updated_at = NOW()
+                    WHERE signal_id = %s AND status = 'awaiting_approval'
+                      AND EXTRACT(EPOCH FROM NOW()) - (payload->>'issued_at')::double precision
+                          <= CASE payload->>'timeframe'
+                               WHEN '5min' THEN 900 WHEN '15min' THEN 2100 WHEN '1h' THEN 7200 ELSE 0 END
+                    RETURNING signal_id
+                """, (signal_id,)).fetchone()
+                result_text = "تأیید شد؛ برای دریافت در پل MT5 دمو آماده است." if row else "سیگنال منقضی شده یا قبلاً تعیین تکلیف شده است."
+            else:
+                row = conn.execute("""
+                    UPDATE nora_mt5_queue SET status = 'rejected', updated_at = NOW()
+                    WHERE signal_id = %s AND status = 'awaiting_approval'
+                    RETURNING signal_id
+                """, (signal_id,)).fetchone()
+                result_text = "سیگنال رد شد." if row else "سیگنال قبلاً تعیین تکلیف شده است."
+        requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
+                      json={"callback_query_id": callback.get("id"), "text": result_text}, timeout=10)
+        if message.get("message_id"):
+            requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
+                          json={"chat_id": CHAT_ID, "message_id": message["message_id"],
+                                "reply_markup": {"inline_keyboard": []}}, timeout=10)
+        log.info("Telegram approval decision processed for signal %s", signal_id)
+    except Exception:
+        log.exception("Telegram approval callback failed")
+
+
+def telegram_approval_loop():
+    offset = None
+    while True:
+        try:
+            params = {"timeout": 25, "allowed_updates": json.dumps(["callback_query"])}
+            if offset is not None:
+                params["offset"] = offset
+            response = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+                                    params=params, timeout=35)
+            response.raise_for_status()
+            payload = response.json()
+            if not payload.get("ok"):
+                raise RuntimeError("Telegram getUpdates returned not-ok")
+            for update in payload.get("result", []):
+                offset = int(update["update_id"]) + 1
+                if update.get("callback_query"):
+                    handle_telegram_callback(update["callback_query"])
+        except Exception as exc:
+            log.error("Telegram approval listener unavailable (approval remains closed): %s", exc)
+            time.sleep(20)
+
+
+def send_telegram(message, reply_markup=None):
     if not BOT_TOKEN or not CHAT_ID:
         log.error("Telegram credentials are missing")
         return False
@@ -353,7 +427,7 @@ def send_telegram(message):
     try:
         response = requests.post(
             url,
-            json={"chat_id": CHAT_ID, "text": message},
+            json={"chat_id": CHAT_ID, "text": message, **({"reply_markup": reply_markup} if reply_markup else {})},
             timeout=20
         )
         response.raise_for_status()
@@ -660,6 +734,9 @@ def bot_loop():
         log.error("Nora paused: durable signal history is unavailable; retrying in 60 seconds")
         time.sleep(60)
     log.info("Nora multi-market alert started")
+    if BOT_TOKEN and CHAT_ID:
+        threading.Thread(target=telegram_approval_loop, daemon=True, name="telegram-approval-listener").start()
+        log.info("Telegram approval listener started; MT5 queue remains approval-gated")
     if not API_KEY:
         log.error("TWELVE_DATA_API_KEY is missing; add it privately in Render")
     if send_telegram(
@@ -727,7 +804,7 @@ def bot_loop():
                                 "Signal not sent: durable registration unavailable or duplicate | %s %s | candle=%s",
                                 market["symbol"], market["interval"], signal["time"]
                             )
-                        elif send_telegram(numbered_message):
+                        elif send_telegram(numbered_message, approval_keyboard(tracked)):
                             last_alerts[key] = alert_id
                             if not save_signal_state():
                                 log.error(
