@@ -30,6 +30,28 @@ string JsonValue(string json, string key)
    return StringSubstr(json,p,q-p);
 }
 
+void AcknowledgeSignal(string id)
+{
+   string url = BridgeBaseUrl + "/result";
+   string headers = "Authorization: Bearer " + BridgeToken + "\r\n"
+                    + "Content-Type: application/json\r\n";
+   string payload = "{\"id\":\"" + id + "\",\"status\":\"dry_run\","
+                    + "\"details\":\"Displayed in MT4; no order was placed.\"}";
+   char postData[];
+   char result[];
+   string resultHeaders;
+   int count = StringToCharArray(payload, postData, 0, WHOLE_ARRAY, CP_UTF8);
+   if(count > 0) ArrayResize(postData, count - 1);
+   ResetLastError();
+   int status = WebRequest("POST", url, headers, 10000, postData, result, resultHeaders);
+   if(status == 200)
+      Print("Nora signal ", id, " acknowledged as read-only dry_run.");
+   else
+      Print("Nora signal acknowledgement failed. HTTP=", status,
+            " MT4 error=", GetLastError(),
+            " Response=", CharArrayToString(result,0,-1,CP_UTF8));
+}
+
 void OnInit()
 {
    EventSetTimer(MathMax(5, PollSeconds));
@@ -109,4 +131,5 @@ void OnTimer()
    Alert(message);
    Print(message);
    LastSignalId = id;
+   AcknowledgeSignal(id);
 }
