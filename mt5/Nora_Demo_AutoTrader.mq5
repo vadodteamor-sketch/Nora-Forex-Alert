@@ -163,12 +163,20 @@ void ProcessSignal(const string json)
    string source_symbol=JsonString(json,"symbol");
    string direction=JsonString(json,"direction");
    string timeframe=JsonString(json,"timeframe");
+   double entry=JsonNumber(json,"entry");
    double sl=JsonNumber(json,"stop_loss");
    double tp=JsonNumber(json,"take_profit");
    double issued=JsonNumber(json,"issued_at");
 
-   if(id=="" || source_symbol=="" || sl<=0 || tp<=0 || issued<=0)
+   if(id=="" || source_symbol=="" || entry<=0 || sl<=0 || tp<=0 || issued<=0)
       return;
+   if((source_symbol=="EUR/USD" && timeframe!="5min") ||
+      (source_symbol=="BTC/USD" && timeframe!="15min" && timeframe!="1h") ||
+      (source_symbol!="EUR/USD" && source_symbol!="BTC/USD"))
+   {
+      SendResult(id,"rejected","unsupported_market_timeframe_pair");
+      return;
+   }
 
    string key=processed_key_prefix+IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN))+"_"+id;
    if(GlobalVariableCheck(key))
@@ -227,7 +235,7 @@ void ProcessSignal(const string json)
       SendResult(id,"rejected","no_market_quote");
       return;
    }
-   double deviation=MathAbs(price-JsonNumber(json,"entry"))/price*100.0;
+   double deviation=MathAbs(price-entry)/price*100.0;
    if(deviation>InpMaxEntryDeviationPercent)
    {
       SendResult(id,"rejected","entry_price_moved_too_far");
