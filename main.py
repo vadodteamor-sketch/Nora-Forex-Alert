@@ -291,7 +291,10 @@ def check_signal_outcomes(market, df):
 
 
 def forward_signal_to_mt5_bridge(tracked):
-    """Send a newly confirmed Telegram signal to the authenticated MT5 bridge."""
+    """Forward only when explicitly enabled; default is approval-required / disabled."""
+    if os.getenv("MT5_AUTO_FORWARD", "false").strip().lower() not in ("1", "true", "yes", "on"):
+        log.info("MT5 handoff held for manual approval; auto-forward is disabled | signal #%s", tracked.get("number"))
+        return False
     bridge_url = os.getenv("BRIDGE_URL", "").rstrip("/")
     bridge_token = os.getenv("BRIDGE_API_TOKEN", "")
     if not bridge_url or not bridge_token:
