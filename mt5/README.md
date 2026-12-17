@@ -6,6 +6,7 @@ This Expert Advisor is an experimental execution client for Nora's PostgreSQL-ba
 
 - Refuses to initialize unless the connected account is a MetaTrader DEMO account.
 - Maximum risk is 0.25% of equity per trade by default.
+- Hard cap of 0.10 lots per order and no more than two simultaneous Nora positions.
 - Daily loss stop is 1.0% of the balance captured at the start of the broker-server day.
 - Refuses a trade if its risk-sized volume is below the broker's minimum; it does not round risk upward.
 - Allows at most one open position per broker symbol.
