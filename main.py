@@ -769,11 +769,8 @@ def bot_loop():
             log.error("Nora scan paused because durable state is not ready")
             time.sleep(60)
             continue
-        # Retry any still-fresh tracked signals that may have missed the bridge
-        # during a temporary network outage. The queue's primary key makes this
-        # safe and idempotent even if the previous POST succeeded but its reply was lost.
-        for pending_bridge_signal in list(open_signals):
-            forward_signal_to_mt5_bridge(pending_bridge_signal)
+        # Signals are handed to the approval queue only alongside their Telegram
+        # inline buttons; do not replay legacy alerts that have no approval controls.
 
         for market in MARKETS:
             try:
