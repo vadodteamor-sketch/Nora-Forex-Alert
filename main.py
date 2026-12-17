@@ -1105,8 +1105,8 @@ class HealthHandler(BaseHTTPRequestHandler):
                 }
                 with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
                     row = conn.execute("""
-                        INSERT INTO nora_mt5_queue (signal_id, payload)
-                        VALUES (%s, %s::jsonb)
+                        INSERT INTO nora_mt5_queue (signal_id, payload, status)
+                        VALUES (%s, %s::jsonb, 'awaiting_approval')
                         ON CONFLICT (signal_id) DO NOTHING
                         RETURNING signal_id
                     """, (str(data["id"]), json.dumps(payload))).fetchone()
