@@ -6,7 +6,7 @@
 
 extern string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
 extern string BridgeToken = "SET_THE_SAME_LONG_RANDOM_TOKEN";
-extern bool EnableTrading = true;        // DEMO AUTO-TRADING ON; IsDemo() blocks every live account.
+extern bool EnableTrading = false;       // SAFE DEFAULT: dry-run until explicitly enabled on demo.
 extern double RiskPercent = 0.25;        // Risk per trade as % of account equity.
 extern double MaxLot = 0.10;             // Hard volume cap.
 extern int MaxOpenPositions = 1;         // Positions for this EA's magic number.
@@ -16,6 +16,8 @@ extern int SlippagePoints = 30;
 extern string SymbolSuffix = "";         // Example: ".a" if broker uses EURUSD.a
 
 string lastProcessedId = "";
+bool configWarningShown = false;
+datetime lastEmptyQueueLog = 0;
 
 string JsonValue(string json, string key)
 {
@@ -109,7 +111,15 @@ void ReportResult(string id, string status, string details)
 void PollBridge()
 {
    if(StringFind(BridgeBaseUrl, "YOUR-BRIDGE") >= 0 || BridgeToken == "" ||
-      StringFind(BridgeToken, "SET_THE_SAME") == 0) return;
+      StringFind(BridgeToken, "SET_THE_SAME") == 0)
+   {
+      if(!configWarningShown)
+      {
+         Print("Nora bridge NOT configured: check BridgeBaseUrl and BridgeToken in EA Inputs. Token value is never printed.");
+         configWarningShown = true;
+      }
+      return;
+   }
 
    char data[], result[];
    string responseHeaders;
@@ -125,7 +135,15 @@ void PollBridge()
 
    string json = CharArrayToString(result, 0, -1, CP_UTF8);
    int signalPos = StringFind(json, "\"signal\":", 0);
-   if(signalPos < 0) return;
+   if(signalPos < 0)
+   {
+      if(TimeCurrent() - lastEmptyQueueLog >= 60)
+      {
+         Print("Nora bridge connected: queue is empty; waiting for signal.");
+         lastEmptyQueueLog = TimeCurrent();
+      }
+      return;
+   }
    int objectStart = StringFind(json, "{", signalPos);
    if(objectStart < 0) return;
    int objectEnd = StringFind(json, "}", objectStart);
@@ -239,7 +257,11 @@ int OnInit()
 {
    if(PollSeconds < 2) return(INIT_PARAMETERS_INCORRECT);
    EventSetTimer(PollSeconds);
+   bool configured = (StringFind(BridgeBaseUrl, "YOUR-BRIDGE") < 0 &&
+                      BridgeToken != "" &&
+                      StringFind(BridgeToken, "SET_THE_SAME") != 0);
    Print("Nora MT4 Bridge initialized. EnableTrading=", EnableTrading,
+         " (false=dry-run), Bridge settings configured=", configured,
          ". Allow WebRequest for ", BridgeBaseUrl);
    return(INIT_SUCCEEDED);
 }
