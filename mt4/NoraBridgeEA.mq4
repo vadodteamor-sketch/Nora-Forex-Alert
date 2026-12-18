@@ -24,44 +24,26 @@ string JsonValue(string json, string key)
    if(p < 0) return "";
    p += StringLen(needle);
 
-   // Allow JSON whitespace between the key and colon, and after the colon.
-   while(p < StringLen(json) &&
-         (StringGetCharacter(json, p) == ' ' ||
-          StringGetCharacter(json, p) == '\\t' ||
-          StringGetCharacter(json, p) == '\\r' ||
-          StringGetCharacter(json, p) == '\\n')) p++;
+   // Skip spaces around the JSON colon and value.
+   while(p < StringLen(json) && StringGetCharacter(json, p) == ' ') p++;
    if(p >= StringLen(json) || StringGetCharacter(json, p) != ':') return "";
    p++;
-   while(p < StringLen(json) &&
-         (StringGetCharacter(json, p) == ' ' ||
-          StringGetCharacter(json, p) == '\\t' ||
-          StringGetCharacter(json, p) == '\\r' ||
-          StringGetCharacter(json, p) == '\\n')) p++;
+   while(p < StringLen(json) && StringGetCharacter(json, p) == ' ') p++;
 
    if(p >= StringLen(json)) return "";
    if(StringGetCharacter(json, p) == '"')
    {
-      int e = p + 1;
-      while(e < StringLen(json))
-      {
-         if(StringGetCharacter(json, e) == '"' &&
-            StringGetCharacter(json, e - 1) != '\\\\')
-            return StringSubstr(json, p + 1, e - p - 1);
-         e++;
-      }
-      return "";
+      int e = StringFind(json, "\"", p + 1);
+      if(e < 0) return "";
+      return StringSubstr(json, p + 1, e - p - 1);
    }
 
    int e = p;
    while(e < StringLen(json) && StringGetCharacter(json, e) != ',' &&
          StringGetCharacter(json, e) != '}' &&
-         StringGetCharacter(json, e) != ' ' &&
-         StringGetCharacter(json, e) != '\\t' &&
-         StringGetCharacter(json, e) != '\\r' &&
-         StringGetCharacter(json, e) != '\\n') e++;
+         StringGetCharacter(json, e) != ' ') e++;
    return StringSubstr(json, p, e - p);
 }
-
 string ResolveSymbol(string raw)
 {
    StringReplace(raw, "/", "");
