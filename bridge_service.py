@@ -101,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
         return send_json(self, status, data)
 
     def log_message(self, fmt, *args):
-        return
+        log.info("HTTP %s - %s", self.address_string(), fmt % args)
 
 
 if __name__ == "__main__":
