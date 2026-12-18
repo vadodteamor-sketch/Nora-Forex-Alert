@@ -6,7 +6,7 @@
 
 extern string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
 extern string BridgeToken = "SET_THE_SAME_LONG_RANDOM_TOKEN";
-extern bool EnableTrading = false;       // Keep false for connection test.
+extern bool EnableTrading = true;        // DEMO AUTO-TRADING ON; IsDemo() blocks every live account.
 extern double RiskPercent = 0.25;        // Risk per trade as % of account equity.
 extern double MaxLot = 0.10;             // Hard volume cap.
 extern int MaxOpenPositions = 1;         // Positions for this EA's magic number.
