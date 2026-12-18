@@ -76,6 +76,12 @@ class Handler(BaseHTTPRequestHandler):
         if not backend_path:
             return send_json(self, 404, {"error": "not_found"})
         _, status, data = backend_request("GET", backend_path)
+        if self.path == "/next" and status == 200:
+            signal = data.get("signal") if isinstance(data, dict) else None
+            if signal:
+                log.info("Bridge poll delivered signal id=%s", signal.get("id", "unknown"))
+            else:
+                log.info("Bridge poll queue empty")
         return send_json(self, status, data)
 
     def do_POST(self):
@@ -96,6 +102,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return send_json(self, 400, {"error": "invalid_json"})
         _, status, data = backend_request("POST", backend_path, payload)
+        if self.path == "/result":
+            log.info("Bridge result received id=%s status=%s http=%s",
+                     payload.get("id", "unknown"), payload.get("status", "unknown"), status)
         if status >= 500:
             log.error("Backend returned %s for %s", status, self.path)
         return send_json(self, status, data)
