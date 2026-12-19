@@ -654,6 +654,22 @@ def format_signal(market, signal):
     )
 
 
+def market_is_open(market, now_utc=None):
+    """Return whether a market is currently tradable; crypto is 24/7."""
+    if market["symbol"] != "EUR/USD":
+        return True
+    now_utc = now_utc or datetime.now(timezone.utc)
+    new_york = now_utc.astimezone(ZoneInfo("America/New_York"))
+    # Retail FX generally opens Sunday 17:00 and closes Friday 17:00
+    # New York time. Using the NY timezone automatically handles DST.
+    if new_york.weekday() == 5:
+        return False
+    if new_york.weekday() == 6:
+        return new_york.hour >= 17
+    if new_york.weekday() == 4:
+        return new_york.hour < 17
+    return True
+
 def bot_loop():
     global state_storage_ready, last_scan_started_at, last_scan_completed_at, last_scan_errors, scan_cycle_count
     while not load_signal_state():
@@ -697,6 +713,10 @@ def bot_loop():
             forward_signal_to_mt5_bridge(pending_bridge_signal)
 
         for market in MARKETS:
+            if not market_is_open(market):
+                log.info("Market closed; scan skipped: %s %s", market["symbol"], market["interval"])
+                time.sleep(2)
+                continue
             try:
                 candles = get_candles(market["symbol"], market["interval"])
                 check_signal_outcomes(market, candles)
@@ -856,12 +876,13 @@ class HealthHandler(BaseHTTPRequestHandler):
                     (error for error in errors if error.startswith(market_key)),
                     None,
                 )
+                market_open = market_is_open(market)
                 active_markets.append({
                     "symbol": market["symbol"],
                     "label": market["label"],
                     "timeframe": market["interval"],
-                    "status": "error" if market_error else "active",
-                    "last_error": market_error,
+                    "status": "error" if market_error else ("active" if market_open else "closed"),
+                    "last_error": market_error
                     "open_signal_count": sum(
                         1 for item in tracked_state["open_signals"]
                         if item.get("symbol") == market["symbol"]
