@@ -110,7 +110,16 @@ class Handler(BaseHTTPRequestHandler):
         return send_json(self, status, data)
 
     def log_message(self, fmt, *args):
-        log.info("HTTP %s - %s", self.address_string(), fmt % args)
+        # Log request origin metadata only. Never log the Authorization value.
+        user_agent = self.headers.get("User-Agent", "-")
+        has_authorization = bool(self.headers.get("Authorization", ""))
+        log.info(
+            "HTTP %s auth_present=%s user_agent=%r - %s",
+            self.client_address[0],
+            has_authorization,
+            user_agent,
+            fmt % args,
+        )
 
 
 if __name__ == "__main__":
