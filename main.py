@@ -882,7 +882,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                     "label": market["label"],
                     "timeframe": market["interval"],
                     "status": "error" if market_error else ("active" if market_open else "closed"),
-                    "last_error": market_error
+                    "last_error": market_error,
                     "open_signal_count": sum(
                         1 for item in tracked_state["open_signals"]
                         if item.get("symbol") == market["symbol"]
