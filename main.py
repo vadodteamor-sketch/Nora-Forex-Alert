@@ -323,24 +323,40 @@ def forward_signal_to_mt5_bridge(tracked):
             "take_profit": tracked["take_profit"],
             "issued_at": int(candle_time.timestamp()),
         }
-        response = requests.post(
-            bridge_url + "/signal",
-            json=payload,
-            headers={"Authorization": "Bearer " + bridge_token},
-            timeout=8,
+        # The alert service and MT4 bridge run in different Render regions.
+        # Free instances can take longer than the old 8-second timeout to wake.
+        # The signal ID is the bridge queue primary key, so retrying is idempotent.
+        last_error = None
+        for attempt in range(1, 4):
+            try:
+                response = requests.post(
+                    bridge_url + "/signal",
+                    json=payload,
+                    headers={"Authorization": "Bearer " + bridge_token},
+                    timeout=(5, 25),
+                )
+                response.raise_for_status()
+                try:
+                    bridge_result = response.json()
+                except ValueError:
+                    bridge_result = {}
+                log.info(
+                    "Signal #%s accepted by durable MT4 queue | attempt=%s | duplicate=%s",
+                    tracked["number"], attempt, bridge_result.get("duplicate", "unknown")
+                )
+                return True
+            except requests.RequestException as exc:
+                last_error = exc
+                log.warning(
+                    "MT4 bridge handoff attempt %s/3 failed for #%s: %s",
+                    attempt, tracked["number"], exc
+                )
+                if attempt < 3:
+                    time.sleep(attempt * 2)
+        log.error(
+            "MT4 bridge handoff failed after 3 attempts for #%s: %s",
+            tracked["number"], last_error
         )
-        response.raise_for_status()
-        try:
-            bridge_result = response.json()
-        except ValueError:
-            bridge_result = {}
-        log.info(
-            "Signal #%s accepted by durable MT5 queue | duplicate=%s",
-            tracked["number"], bridge_result.get("duplicate", "unknown")
-        )
-        return True
-    except Exception as exc:
-        log.error("MT5 bridge handoff failed for #%s: %s", tracked["number"], exc)
         return False
 
 
