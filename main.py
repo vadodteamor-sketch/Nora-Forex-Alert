@@ -358,6 +358,9 @@ def forward_signal_to_mt5_bridge(tracked):
             tracked["number"], last_error
         )
         return False
+    except Exception as exc:
+        log.error("MT4 bridge handoff preparation failed for #%s: %s", tracked.get("number"), exc)
+        return False
 
 
 def send_telegram(message):
