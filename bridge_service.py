@@ -103,8 +103,9 @@ class Handler(BaseHTTPRequestHandler):
             return send_json(self, 400, {"error": "invalid_json"})
         _, status, data = backend_request("POST", backend_path, payload)
         if self.path == "/result":
-            log.info("Bridge result received id=%s status=%s http=%s",
-                     payload.get("id", "unknown"), payload.get("status", "unknown"), status)
+            log.info("Bridge result received id=%s status=%s http=%s details=%s",
+                     payload.get("id", "unknown"), payload.get("status", "unknown"), status,
+                     payload.get("details", "no_details"))
         if status >= 500:
             log.error("Backend returned %s for %s", status, self.path)
         return send_json(self, status, data)
