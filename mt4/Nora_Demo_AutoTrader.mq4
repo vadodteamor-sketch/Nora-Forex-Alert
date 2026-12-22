@@ -1,5 +1,5 @@
 #property strict
-#property version   "1.00"
+#property version   "1.01"
 #property description "Nora demo-only MT4 execution bridge. Refuses all non-demo accounts."
 
 input string InpBridgeURL = "https://nora-mt5-bridge.onrender.com";
@@ -8,7 +8,9 @@ input string InpEURUSDSymbol = "EURUSD";
 input string InpBTCUSDSymbol = "BTCUSD";
 input double InpRiskPercent = 0.25;
 input double InpMaxLot = 0.10;
-input int    InpMaxOpenPositions = 2;
+input int    InpMaxOpenPositions = 15;
+input int    InpMaxEURUSDPositions = 10;
+input int    InpMaxBTCUSDPositions = 5;
 input double InpDailyLossLimitPercent = 1.0;
 input double InpMaxEntryDeviationPercent = 0.20;
 input int    InpPollSeconds = 10;
@@ -100,15 +102,16 @@ int CountNoraOrders()
    return count;
 }
 
-bool HasOpenSymbolOrder(const string symbol)
+int CountNoraSymbolOrders(const string symbol)
 {
+   int count=0;
    for(int i=OrdersTotal()-1;i>=0;i--)
    {
       if(!OrderSelect(i,SELECT_BY_POS,MODE_TRADES)) continue;
-      if(OrderSymbol()==symbol && (OrderType()==OP_BUY || OrderType()==OP_SELL))
-         return true;
+      if(OrderMagicNumber()!=InpMagic || OrderSymbol()!=symbol) continue;
+      if(OrderType()==OP_BUY || OrderType()==OP_SELL) count++;
    }
-   return false;
+   return count;
 }
 
 bool DailyRiskAllowed()
@@ -189,7 +192,7 @@ void ProcessSignal(const string json)
    double issued=JsonNumber(json,"issued_at");
 
    if(id=="" || sourceSymbol=="" || entry<=0 || sl<=0 || tp<=0 || issued<=0) return;
-   if((sourceSymbol=="EUR/USD" && timeframe!="5min") ||
+   if((sourceSymbol=="EUR/USD" && timeframe!="15min") ||
       (sourceSymbol=="BTC/USD" && timeframe!="15min" && timeframe!="1h") ||
       (sourceSymbol!="EUR/USD" && sourceSymbol!="BTC/USD"))
    {
@@ -205,7 +208,7 @@ void ProcessSignal(const string json)
    }
    GlobalVariableSet(key,(double)TimeCurrent());
 
-   int maxAge=(timeframe=="5min")?900:((timeframe=="15min")?2100:7200);
+   int maxAge=(timeframe=="15min")?2100:7200;
    if((double)TimeGMT()-issued>maxAge || issued>(double)TimeGMT()+60)
    {
       SendResult(id,"rejected","stale_or_unsupported_signal");
@@ -228,9 +231,10 @@ void ProcessSignal(const string json)
       SendResult(id,"rejected","daily_loss_limit");
       return;
    }
-   if(HasOpenSymbolOrder(symbol))
+   int symbolLimit=(sourceSymbol=="EUR/USD")?InpMaxEURUSDPositions:InpMaxBTCUSDPositions;
+   if(CountNoraSymbolOrders(symbol)>=symbolLimit)
    {
-      SendResult(id,"rejected","position_already_open_for_symbol");
+      SendResult(id,"rejected","max_open_positions_for_symbol_reached");
       return;
    }
    if(CountNoraOrders()>=InpMaxOpenPositions)
@@ -316,7 +320,8 @@ int OnInit()
       return(INIT_FAILED);
    }
    if(InpRiskPercent<=0 || InpRiskPercent>1.0 || InpMaxLot<=0 ||
-      InpMaxOpenPositions<1 || InpMaxOpenPositions>2 ||
+      InpMaxOpenPositions<15 || InpMaxOpenPositions>15 ||
+      InpMaxEURUSDPositions!=10 || InpMaxBTCUSDPositions!=5 ||
       InpDailyLossLimitPercent<=0 || InpDailyLossLimitPercent>3.0)
    {
       Print("Unsafe settings. Risk <=1% per trade and daily loss cap <=3%.");
