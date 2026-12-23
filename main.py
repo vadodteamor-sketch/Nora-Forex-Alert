@@ -469,13 +469,21 @@ def get_candles(symbol, interval):
 
 
 def calculate_signal(symbol, interval, df=None):
+    """Nora strategy v2: trend-aligned pullback with ADX and EMA200 confirmation."""
     if df is None:
         df = get_candles(symbol, interval)
+    if len(df) < 220:
+        log.info("Signal rejected: %s %s | reason=INSUFFICIENT_HISTORY_FOR_EMA200", symbol, interval)
+        return None
 
-    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
-    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
+    close = df["close"].astype(float)
+    high = df["high"].astype(float)
+    low = df["low"].astype(float)
+    df["ema20"] = close.ewm(span=20, adjust=False).mean()
+    df["ema50"] = close.ewm(span=50, adjust=False).mean()
+    df["ema200"] = close.ewm(span=200, adjust=False).mean()
 
-    delta = df["close"].diff()
+    delta = close.diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
     avg_gain = gain.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
@@ -483,149 +491,83 @@ def calculate_signal(symbol, interval, df=None):
     rs = avg_gain / avg_loss.replace(0, float("nan"))
     df["rsi"] = 100 - (100 / (1 + rs))
 
-    previous = df.iloc[-2]
+    previous_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - previous_close).abs(),
+        (low - previous_close).abs(),
+    ], axis=1).max(axis=1)
+    atr_series = tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    atr = float(atr_series.iloc[-1])
+
+    up_move = high.diff()
+    down_move = -low.diff()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+    smoothed_tr = tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    plus_di = 100 * plus_dm.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / smoothed_tr
+    minus_di = 100 * minus_dm.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / smoothed_tr
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, float("nan"))
+    adx = float(dx.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean().iloc[-1])
+
     current = df.iloc[-1]
-
-    previous_close = df["close"].shift(1)
-    true_range = pd.concat(
-        [
-            df["high"] - df["low"],
-            (df["high"] - previous_close).abs(),
-            (df["low"] - previous_close).abs(),
-        ],
-        axis=1,
-    ).max(axis=1)
-    atr = true_range.ewm(
-        alpha=1 / 14, adjust=False, min_periods=14
-    ).mean().iloc[-1]
-
-    if pd.isna(current["rsi"]) or pd.isna(atr) or atr <= 0:
-        log.info(
-            "Signal rejected: %s %s | candle=%s | reason=INDICATOR_NOT_READY | RSI=%s | ATR=%s",
-            symbol, interval, current["datetime"], current["rsi"], atr
-        )
+    previous = df.iloc[-2]
+    if pd.isna(current["rsi"]) or not math.isfinite(atr) or atr <= 0 or not math.isfinite(adx):
+        log.info("Signal rejected: %s %s | reason=INDICATOR_NOT_READY", symbol, interval)
         return None
+
+    rsi = float(current["rsi"])
+    ema20 = float(current["ema20"])
+    ema50 = float(current["ema50"])
+    ema200 = float(current["ema200"])
+    close_now = float(current["close"])
+    ema20_slope = ema20 - float(df.iloc[-4]["ema20"])
+    recent = df.iloc[-4:-1]
+
+    # Require a directional market, aligned medium/long trend, and a recent
+    # pullback into the EMA20 area. No standalone crossover or range breakout.
+    bullish = (
+        ema20 > ema50 > ema200
+        and ema20_slope > 0
+        and float(plus_di.iloc[-1]) > float(minus_di.iloc[-1])
+    )
+    bearish = (
+        ema20 < ema50 < ema200
+        and ema20_slope < 0
+        and float(minus_di.iloc[-1]) > float(plus_di.iloc[-1])
+    )
+    touched_buy_zone = (recent["low"].astype(float) <= recent["ema20"].astype(float) + 0.20 * atr).any()
+    touched_sell_zone = (recent["high"].astype(float) >= recent["ema20"].astype(float) - 0.20 * atr).any()
+    candle_bullish = close_now > float(current["open"]) if "open" in df.columns else close_now > float(previous["close"])
+    candle_bearish = close_now < float(current["open"]) if "open" in df.columns else close_now < float(previous["close"])
+    not_chasing = abs(close_now - ema20) <= 0.85 * atr
 
     direction = None
     setup = None
-    rsi = float(current["rsi"])
-    atr_value = float(atr)
-
-    # Setup 1: confirmed EMA crossover. Slightly wider RSI bands
-    # allow valid momentum without accepting very stretched conditions.
     if (
-        previous["ema20"] <= previous["ema50"]
-        and current["ema20"] > current["ema50"]
-        and 48 < rsi < 72
+        bullish and adx >= 20 and touched_buy_zone and candle_bullish
+        and close_now > float(previous["high"]) and close_now > ema20
+        and 52 <= rsi <= 66 and not_chasing
     ):
-        direction, setup = "BUY", "EMA_CROSS"
+        direction, setup = "BUY", "TREND_PULLBACK_V2"
     elif (
-        previous["ema20"] >= previous["ema50"]
-        and current["ema20"] < current["ema50"]
-        and 28 < rsi < 52
+        bearish and adx >= 20 and touched_sell_zone and candle_bearish
+        and close_now < float(previous["low"]) and close_now < ema20
+        and 34 <= rsi <= 48 and not_chasing
     ):
-        direction, setup = "SELL", "EMA_CROSS"
-
-    bullish_trend = current["ema20"] > current["ema50"]
-    bearish_trend = current["ema20"] < current["ema50"]
-
-    # Setup 2: trend continuation after a broader pullback.
-    # Check the last five completed candles and allow a 0.35 ATR EMA20 zone.
-    recent = df.iloc[-6:-1]
-    if direction is None and len(recent) == 5:
-        had_bullish_pullback = (
-            recent["low"] <= recent["ema20"] + 0.35 * atr_value
-        ).any()
-        had_bearish_pullback = (
-            recent["high"] >= recent["ema20"] - 0.35 * atr_value
-        ).any()
-
-        if (
-            bullish_trend
-            and had_bullish_pullback
-            and float(current["close"]) > float(previous["high"])
-            and float(current["close"]) > float(current["ema20"])
-            and 48 < rsi < 72
-        ):
-            direction, setup = "BUY", "TREND_PULLBACK"
-        elif (
-            bearish_trend
-            and had_bearish_pullback
-            and float(current["close"]) < float(previous["low"])
-            and float(current["close"]) < float(current["ema20"])
-            and 28 < rsi < 52
-        ):
-            direction, setup = "SELL", "TREND_PULLBACK"
-
-    # Setup 3: short consolidation breakout in the direction of the EMA trend.
-    # A close beyond the prior three-candle range must still be confirmed.
-    if direction is None and len(df) >= 5:
-        breakout_window = df.iloc[-4:-1]
-        range_high = float(breakout_window["high"].max())
-        range_low = float(breakout_window["low"].min())
-        if (
-            bullish_trend
-            and float(current["close"]) > range_high
-            and float(current["close"]) > float(current["ema20"])
-            and 50 < rsi < 70
-        ):
-            direction, setup = "BUY", "TREND_BREAKOUT"
-        elif (
-            bearish_trend
-            and float(current["close"]) < range_low
-            and float(current["close"]) < float(current["ema20"])
-            and 30 < rsi < 50
-        ):
-            direction, setup = "SELL", "TREND_BREAKOUT"
+        direction, setup = "SELL", "TREND_PULLBACK_V2"
 
     if not direction:
-        reasons = []
-        bullish_trend = current["ema20"] > current["ema50"]
-        bearish_trend = current["ema20"] < current["ema50"]
-        if not (bullish_trend or bearish_trend):
-            reasons.append("EMA_TREND_FLAT")
-        if bullish_trend and not (48 < rsi < 72):
-            reasons.append("BUY_RSI_OUT_OF_RANGE")
-        if bearish_trend and not (28 < rsi < 52):
-            reasons.append("SELL_RSI_OUT_OF_RANGE")
-        recent = df.iloc[-6:-1]
-        if bullish_trend:
-            pullback = (recent["low"] <= recent["ema20"] + 0.35 * atr_value).any()
-            breakout = float(current["close"]) > float(previous["high"])
-            above_ema = float(current["close"]) > float(current["ema20"])
-            if not pullback:
-                reasons.append("NO_BULLISH_PULLBACK")
-            if not breakout:
-                reasons.append("NO_BULLISH_BREAKOUT")
-            if not above_ema:
-                reasons.append("CLOSE_NOT_ABOVE_EMA20")
-        elif bearish_trend:
-            pullback = (recent["high"] >= recent["ema20"] - 0.35 * atr_value).any()
-            breakout = float(current["close"]) < float(previous["low"])
-            below_ema = float(current["close"]) < float(current["ema20"])
-            if not pullback:
-                reasons.append("NO_BEARISH_PULLBACK")
-            if not breakout:
-                reasons.append("NO_BEARISH_BREAKOUT")
-            if not below_ema:
-                reasons.append("CLOSE_NOT_BELOW_EMA20")
         log.info(
-            "Signal rejected: %s %s | candle=%s | reason=%s | close=%.8f | EMA20=%.8f | EMA50=%.8f | RSI=%.2f | ATR=%.8f",
-            symbol, interval, current["datetime"],
-            ",".join(reasons) if reasons else "NO_SETUP_CONFIRMED",
-            float(current["close"]), float(current["ema20"]),
-            float(current["ema50"]), rsi, atr_value
+            "Signal rejected: %s %s | candle=%s | reason=V2_FILTERS_NOT_MET | "
+            "RSI=%.2f | ADX=%.2f | EMA20=%.8f | EMA50=%.8f | EMA200=%.8f",
+            symbol, interval, current["datetime"], rsi, adx, ema20, ema50, ema200
         )
         return None
 
-    log.info(
-        "Signal approved: %s %s | candle=%s | setup=%s | direction=%s | RSI=%.2f",
-        symbol, interval, current["datetime"], setup, direction, rsi
-    )
-
-    price = float(current["close"])
-    stop_distance = 1.5 * float(atr)
-    target_distance = 1.5 * stop_distance
+    price = close_now
+    stop_distance = 1.5 * atr
+    target_distance = 3.0 * atr
     if direction == "BUY":
         stop_loss = price - stop_distance
         take_profit = price + target_distance
@@ -633,17 +575,21 @@ def calculate_signal(symbol, interval, df=None):
         stop_loss = price + stop_distance
         take_profit = price - target_distance
 
+    log.info(
+        "Signal approved: %s %s | candle=%s | strategy=NORA_V2 | setup=%s | "
+        "direction=%s | RSI=%.2f | ADX=%.2f | RR=2.00",
+        symbol, interval, current["datetime"], setup, direction, rsi, adx
+    )
     return {
         "direction": direction,
         "setup": setup,
         "time": str(current["datetime"]),
         "price": price,
-        "rsi": float(current["rsi"]),
-        "atr": float(atr),
+        "rsi": rsi,
+        "atr": atr,
         "stop_loss": stop_loss,
         "take_profit": take_profit,
     }
-
 
 def format_signal(market, signal):
     price_digits = 5 if market["symbol"] == "EUR/USD" else 2
