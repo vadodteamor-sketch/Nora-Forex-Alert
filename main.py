@@ -33,7 +33,7 @@ MARKETS = [
 # Three requests per cycle, approximately every six minutes: about 720/day.
 # This leaves a small buffer under an 800-credit/day free API allowance.
 POLL_SECONDS = 360
-OUTPUT_SIZE = 150
+OUTPUT_SIZE = 250
 last_alerts = {}
 STATE_FILE = "nora_signal_state.json"
 DATABASE_URL = os.getenv("DATABASE_URL")
