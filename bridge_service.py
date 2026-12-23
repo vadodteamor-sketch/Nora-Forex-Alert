@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -14,6 +15,10 @@ PORT = int(os.getenv("PORT", "10000"))
 TIMEOUT_SECONDS = 20
 
 
+def token_fingerprint(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+
+
 def send_json(handler, status, payload):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
@@ -26,7 +31,18 @@ def send_json(handler, status, payload):
 
 def authorized(handler):
     supplied = handler.headers.get("Authorization", "")
-    return bool(TOKEN) and supplied == f"Bearer {TOKEN}"
+    expected = f"Bearer {TOKEN}"
+    if TOKEN and supplied == expected:
+        return True
+    candidate = supplied[7:] if supplied.startswith("Bearer ") else supplied
+    log.warning(
+        "Bridge auth mismatch expected_fp=%s received_fp=%s received_length=%s bearer_prefix=%s",
+        token_fingerprint(TOKEN) if TOKEN else "unset",
+        token_fingerprint(candidate),
+        len(candidate),
+        supplied.startswith("Bearer "),
+    )
+    return False
 
 
 def backend_request(method, path, payload=None):
