@@ -522,10 +522,11 @@ def calculate_signal(symbol, interval, df=None):
     ema200 = float(current["ema200"])
     close_now = float(current["close"])
     ema20_slope = ema20 - float(df.iloc[-4]["ema20"])
-    recent = df.iloc[-4:-1]
+    # Balanced V2: modestly wider confirmation bands to avoid suppressing
+    # otherwise aligned setups, while retaining trend, DI, candle-break and
+    # anti-chasing safeguards. Weak ADX (e.g. BTC 15m around 7) remains blocked.
+    recent = df.iloc[-6:-1]
 
-    # Require a directional market, aligned medium/long trend, and a recent
-    # pullback into the EMA20 area. No standalone crossover or range breakout.
     bullish = (
         ema20 > ema50 > ema200
         and ema20_slope > 0
@@ -536,26 +537,26 @@ def calculate_signal(symbol, interval, df=None):
         and ema20_slope < 0
         and float(minus_di.iloc[-1]) > float(plus_di.iloc[-1])
     )
-    touched_buy_zone = (recent["low"].astype(float) <= recent["ema20"].astype(float) + 0.20 * atr).any()
-    touched_sell_zone = (recent["high"].astype(float) >= recent["ema20"].astype(float) - 0.20 * atr).any()
+    touched_buy_zone = (recent["low"].astype(float) <= recent["ema20"].astype(float) + 0.35 * atr).any()
+    touched_sell_zone = (recent["high"].astype(float) >= recent["ema20"].astype(float) - 0.35 * atr).any()
     candle_bullish = close_now > float(current["open"]) if "open" in df.columns else close_now > float(previous["close"])
     candle_bearish = close_now < float(current["open"]) if "open" in df.columns else close_now < float(previous["close"])
-    not_chasing = abs(close_now - ema20) <= 0.85 * atr
+    not_chasing = abs(close_now - ema20) <= 1.10 * atr
 
     direction = None
     setup = None
     if (
-        bullish and adx >= 20 and touched_buy_zone and candle_bullish
+        bullish and adx >= 14 and touched_buy_zone and candle_bullish
         and close_now > float(previous["high"]) and close_now > ema20
-        and 52 <= rsi <= 66 and not_chasing
+        and 48 <= rsi <= 68 and not_chasing
     ):
-        direction, setup = "BUY", "TREND_PULLBACK_V2"
+        direction, setup = "BUY", "TREND_PULLBACK_V2_BALANCED"
     elif (
-        bearish and adx >= 20 and touched_sell_zone and candle_bearish
+        bearish and adx >= 14 and touched_sell_zone and candle_bearish
         and close_now < float(previous["low"]) and close_now < ema20
-        and 34 <= rsi <= 48 and not_chasing
+        and 32 <= rsi <= 54 and not_chasing
     ):
-        direction, setup = "SELL", "TREND_PULLBACK_V2"
+        direction, setup = "SELL", "TREND_PULLBACK_V2_BALANCED"
 
     if not direction:
         log.info(
