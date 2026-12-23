@@ -833,11 +833,33 @@ class HealthHandler(BaseHTTPRequestHandler):
                 with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
                     if self.path == "/mt5/next":
                         with conn.transaction():
+                            # Expire stale queue entries before selecting a signal.
+                            conn.execute("""
+                                UPDATE nora_mt5_queue
+                                SET status = 'expired', lease_until = NULL, updated_at = NOW()
+                                WHERE status IN ('pending', 'claimed')
+                                  AND COALESCE((payload->>'issued_at')::double precision, 0)
+                                      < EXTRACT(EPOCH FROM NOW()) -
+                                        CASE payload->>'timeframe'
+                                          WHEN '5min' THEN 900
+                                          WHEN '15min' THEN 2100
+                                          WHEN '1h' THEN 7200
+                                          ELSE 0
+                                        END
+                            """)
                             row = conn.execute("""
                                 SELECT signal_id, payload
                                 FROM nora_mt5_queue
-                                WHERE status = 'pending'
-                                   OR (status = 'claimed' AND lease_until <= NOW())
+                                WHERE (status = 'pending'
+                                   OR (status = 'claimed' AND lease_until <= NOW()))
+                                  AND COALESCE((payload->>'issued_at')::double precision, 0)
+                                      >= EXTRACT(EPOCH FROM NOW()) -
+                                        CASE payload->>'timeframe'
+                                          WHEN '5min' THEN 900
+                                          WHEN '15min' THEN 2100
+                                          WHEN '1h' THEN 7200
+                                          ELSE 0
+                                        END
                                 ORDER BY created_at ASC
                                 FOR UPDATE SKIP LOCKED
                                 LIMIT 1
