@@ -8,9 +8,9 @@ input string InpEURUSDSymbol = "EURUSD";
 input string InpBTCUSDSymbol = "BTCUSD";
 input double InpRiskPercent = 0.25;
 input double InpMaxLot = 0.10;
-input int    InpMaxOpenPositions = 15;
-input int    InpMaxEURUSDPositions = 10;
-input int    InpMaxBTCUSDPositions = 5;
+input int    InpMaxOpenPositions = 4;
+input int    InpMaxEURUSDPositions = 4;
+input int    InpMaxBTCUSDPositions = 4;
 input double InpDailyLossLimitPercent = 1.0;
 input double InpMaxEntryDeviationPercent = 0.20;
 input int    InpPollSeconds = 10;
@@ -320,8 +320,8 @@ int OnInit()
       return(INIT_FAILED);
    }
    if(InpRiskPercent<=0 || InpRiskPercent>1.0 || InpMaxLot<=0 ||
-      InpMaxOpenPositions<15 || InpMaxOpenPositions>15 ||
-      InpMaxEURUSDPositions!=10 || InpMaxBTCUSDPositions!=5 ||
+      InpMaxOpenPositions!=4 ||
+      InpMaxEURUSDPositions!=4 || InpMaxBTCUSDPositions!=4 ||
       InpDailyLossLimitPercent<=0 || InpDailyLossLimitPercent>3.0)
    {
       Print("Unsafe settings. Risk <=1% per trade and daily loss cap <=3%.");
