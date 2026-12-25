@@ -7,7 +7,7 @@ import math
 import struct
 import wave
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -557,10 +557,49 @@ def calculate_signal(symbol, interval, df=None):
         direction, setup = "SELL", "TREND_PULLBACK_V2_BALANCED"
 
     if not direction:
+        rejection_reasons = []
+        if not (ema20 > ema50 > ema200) and not (ema20 < ema50 < ema200):
+            rejection_reasons.append("EMA_ALIGNMENT")
+        if ema20 > ema50 > ema200:
+            if ema20_slope <= 0:
+                rejection_reasons.append("BULLISH_SLOPE")
+            if float(plus_di.iloc[-1]) <= float(minus_di.iloc[-1]):
+                rejection_reasons.append("BULLISH_DI")
+            if adx < 15:
+                rejection_reasons.append("ADX_BELOW_15")
+            if not touched_buy_zone:
+                rejection_reasons.append("NO_BUY_PULLBACK")
+            if not candle_bullish:
+                rejection_reasons.append("CANDLE_NOT_BULLISH")
+            if close_now <= ema20:
+                rejection_reasons.append("CLOSE_NOT_ABOVE_EMA20")
+            if not 50 <= rsi <= 68:
+                rejection_reasons.append("BUY_RSI_OUT_OF_RANGE")
+            if not not_chasing:
+                rejection_reasons.append("PRICE_TOO_FAR_FROM_EMA20")
+        elif ema20 < ema50 < ema200:
+            if ema20_slope >= 0:
+                rejection_reasons.append("BEARISH_SLOPE")
+            if float(minus_di.iloc[-1]) <= float(plus_di.iloc[-1]):
+                rejection_reasons.append("BEARISH_DI")
+            if adx < 15:
+                rejection_reasons.append("ADX_BELOW_15")
+            if not touched_sell_zone:
+                rejection_reasons.append("NO_SELL_PULLBACK")
+            if not candle_bearish:
+                rejection_reasons.append("CANDLE_NOT_BEARISH")
+            if close_now >= ema20:
+                rejection_reasons.append("CLOSE_NOT_BELOW_EMA20")
+            if not 32 <= rsi <= 50:
+                rejection_reasons.append("SELL_RSI_OUT_OF_RANGE")
+            if not not_chasing:
+                rejection_reasons.append("PRICE_TOO_FAR_FROM_EMA20")
         log.info(
-            "Signal rejected: %s %s | candle=%s | reason=V2_FILTERS_NOT_MET | "
+            "Signal rejected: %s %s | candle=%s | reasons=%s | "
             "RSI=%.2f | ADX=%.2f | EMA20=%.8f | EMA50=%.8f | EMA200=%.8f",
-            symbol, interval, current["datetime"], rsi, adx, ema20, ema50, ema200
+            symbol, interval, current["datetime"],
+            ",".join(rejection_reasons) or "NO_SETUP_CONFIRMED",
+            rsi, adx, ema20, ema50, ema200
         )
         return None
 
@@ -618,12 +657,43 @@ def format_signal(market, signal):
     )
 
 
+def easter_sunday(year):
+    """Return Gregorian Easter Sunday (Meeus/Jones/Butcher algorithm)."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return datetime(year, month, day).date()
+
+
+def fx_full_holidays(year):
+    """Major full-day FX closures shared by the main retail FX week."""
+    easter = easter_sunday(year)
+    return {
+        datetime(year, 1, 1).date(),       # New Year's Day
+        easter - timedelta(days=2),       # Good Friday
+        datetime(year, 12, 25).date(),    # Christmas Day
+    }
+
+
 def market_is_open(market, now_utc=None):
     """Return whether a market is currently tradable; crypto is 24/7."""
     if market["symbol"] != "EUR/USD":
         return True
     now_utc = now_utc or datetime.now(timezone.utc)
     new_york = now_utc.astimezone(ZoneInfo("America/New_York"))
+
+    # Avoid generating FX alerts on the major full-day market holidays.
+    if new_york.date() in fx_full_holidays(new_york.year):
+        return False
+
     # Retail FX generally opens Sunday 17:00 and closes Friday 17:00
     # New York time. Using the NY timezone automatically handles DST.
     if new_york.weekday() == 5:
