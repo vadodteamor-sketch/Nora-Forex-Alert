@@ -53,7 +53,7 @@ bool AlreadyProcessed(string id)
    for(int i=OrdersTotal()-1; i>=0; i--)
    {
       if(!OrderSelect(i, SELECT_BY_POS, MODE_TRADES)) continue;
-      if(OrderMagicNumber() == MagicNumber && OrderComment() == id) return true;
+      if(OrderMagicNumber() == MagicNumber && OrderComment() == StringSubstr(id, 0, 30)) return true;
    }
    return false;
 }
@@ -191,12 +191,44 @@ void PollBridge()
    double price = (direction == "BUY") ? MarketInfo(symbol, MODE_ASK) : MarketInfo(symbol, MODE_BID);
    sl = NormalizeDouble(sl, digits);
    tp = NormalizeDouble(tp, digits);
-   if(point <= 0 || price <= 0 || (direction == "BUY" && !(sl < price && tp > price)) || (direction == "SELL" && !(tp < price && sl > price)))
+   if(point <= 0 || price <= 0)
    {
-      ReportResult(id, "rejected", "Price moved beyond signal SL/TP geometry");
+      ReportResult(id, "rejected", "Invalid broker quote or point size");
       lastProcessedId = id;
       return;
    }
+
+   // Respect broker stop/freeze distances. If a valid signal level is too close,
+   // widen it to the broker minimum; lot sizing below is recalculated from the
+   // adjusted SL so the configured percentage risk remains the upper bound.
+   double stopLevel = MarketInfo(symbol, MODE_STOPLEVEL);
+   double freezeLevel = MarketInfo(symbol, MODE_FREEZELEVEL);
+   double minStopDistance = (MathMax(stopLevel, freezeLevel) + 2.0) * point;
+   if(minStopDistance < 2.0 * point) minStopDistance = 2.0 * point;
+   if(direction == "BUY")
+   {
+      if(!(sl < price && tp > price))
+      {
+         ReportResult(id, "rejected", "Price moved beyond signal SL/TP geometry");
+         lastProcessedId = id;
+         return;
+      }
+      if(price - sl < minStopDistance) sl = NormalizeDouble(price - minStopDistance, digits);
+      if(tp - price < minStopDistance) tp = NormalizeDouble(price + minStopDistance, digits);
+   }
+   else
+   {
+      if(!(tp < price && sl > price))
+      {
+         ReportResult(id, "rejected", "Price moved beyond signal SL/TP geometry");
+         lastProcessedId = id;
+         return;
+      }
+      if(sl - price < minStopDistance) sl = NormalizeDouble(price + minStopDistance, digits);
+      if(price - tp < minStopDistance) tp = NormalizeDouble(price - minStopDistance, digits);
+   }
+   Print("Nora broker stop check: min_distance=", DoubleToString(minStopDistance, digits),
+         " adjusted_SL=", DoubleToString(sl, digits), " adjusted_TP=", DoubleToString(tp, digits));
    int orderType = (direction == "BUY") ? OP_BUY : OP_SELL;
    double lots = CalculateLots(symbol, orderType, price, sl);
    if(lots <= 0)
