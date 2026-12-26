@@ -1,5 +1,5 @@
-// Nora MT4 Bridge Expert Advisor
-// DEMO-FIRST: EnableTrading defaults to false. Attach to ONE chart only.
+// Nora MT4 Connector - demo-only execution edition
+// DEMO-FIRST: EnableTrading defaults to false. Attach to ONE EURUSD chart only.
 // Add https://nora-mt5-bridge.onrender.com to MT4:
 // Tools > Options > Expert Advisors > Allow WebRequest for listed URL.
 #property strict
@@ -152,7 +152,11 @@ bool ReportResult(string id, string status, string details)
    lastResultDetails = details;
    lastResultSent = false;
    int statusCode = ResultStatusCode(status);
-   if(statusCode > 0) GlobalVariableSet(ProcessedKey(id), statusCode);
+   if(statusCode > 0)
+   {
+      GlobalVariableSet(ProcessedKey(id), statusCode);
+      GlobalVariableFlush();
+   }
    string url = BridgeBaseUrl + "/result";
    string body = "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"details\":\"" + details + "\"}";
    char post[], result[];
