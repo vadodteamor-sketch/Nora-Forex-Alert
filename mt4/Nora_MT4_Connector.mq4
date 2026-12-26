@@ -1,5 +1,5 @@
 // Nora MT4 Connector - demo-only execution edition
-// DEMO-FIRST: EnableTrading defaults to false. Attach to ONE EURUSD chart only.
+// DEMO-FIRST: EnableTrading defaults to false. Attach to one chart; signals route by broker symbol.
 // Add https://nora-mt5-bridge.onrender.com to MT4:
 // Tools > Options > Expert Advisors > Allow WebRequest for listed URL.
 #property strict
@@ -14,7 +14,7 @@ extern int MagicNumber = 26121601;
 extern int PollSeconds = 15;              // Lower polling load on the free database.
 extern int SlippagePoints = 30;
 extern string SymbolSuffix = "";         // Example: ".a" if broker uses EURUSD.a
-extern string AllowedSymbols = "EURUSD"; // Comma-separated; BTCUSD stays alert-only by default.
+extern string AllowedSymbols = "EURUSD,BTCUSD"; // Demo execution allowlist; BTC symbol is resolved against broker Market Watch.
 
 string lastProcessedId = "";
 string lastResultId = "";
@@ -47,9 +47,19 @@ string JsonValue(string json, string key)
 }
 string ResolveSymbol(string raw)
 {
-   StringReplace(raw, "/", "");
-   string s = raw + SymbolSuffix;
-   if(MarketInfo(s, MODE_POINT) > 0) return s;
+   // Brokers may display crypto symbols as BTCUSD, BTC USD, or BTC/USD.
+   // Try the feed symbol and common broker spellings without guessing a suffix.
+   string candidates[3];
+   candidates[0] = raw;
+   candidates[1] = raw;
+   candidates[2] = raw;
+   StringReplace(candidates[1], "/", "");
+   StringReplace(candidates[2], "/", " ");
+   for(int i = 0; i < 3; i++)
+   {
+      string candidate = candidates[i] + SymbolSuffix;
+      if(MarketInfo(candidate, MODE_POINT) > 0) return candidate;
+   }
    return "";
 }
 string ProcessedKey(string id)
@@ -101,16 +111,27 @@ int FindExistingOrderTicket(string id)
    return -1;
 }
 
+string NormalizeSymbolKey(string value)
+{
+   StringToUpper(value);
+   StringReplace(value, "/", "");
+   StringReplace(value, " ", "");
+   StringReplace(value, "-", "");
+   return value;
+}
 bool IsAllowedSymbol(string symbol)
 {
    string normalized = symbol;
-   string allowed = AllowedSymbols;
    if(SymbolSuffix != "") StringReplace(normalized, SymbolSuffix, "");
-   StringReplace(normalized, "/", "");
-   StringReplace(allowed, " ", "");
-   StringToUpper(normalized);
-   StringToUpper(allowed);
-   return StringFind("," + allowed + ",", "," + normalized + ",", 0) >= 0;
+   normalized = NormalizeSymbolKey(normalized);
+   string items[];
+   int count = StringSplit(AllowedSymbols, ',', items);
+   for(int i = 0; i < count; i++)
+   {
+      string allowed = NormalizeSymbolKey(items[i]);
+      if(allowed != "" && allowed == normalized) return true;
+   }
+   return false;
 }
 
 double NormalizeLots(string symbol, double lots)
@@ -161,8 +182,7 @@ bool ReportResult(string id, string status, string details)
    if(statusCode > 0)
    {
       GlobalVariableSet(ProcessedKey(id), statusCode);
-      GlobalVariableFlush();
-   }
+      }
    string url = BridgeBaseUrl + "/result";
    string body = "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"details\":\"" + details + "\"}";
    char post[], result[];
