@@ -5,7 +5,7 @@
 #property strict
 
 extern string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
-extern string BridgeToken = "SET_THE_SAME_LONG_RANDOM_TOKEN";
+extern string BridgeToken = "";
 extern bool EnableTrading = false;       // SAFE DEFAULT: dry-run until explicitly enabled on demo.
 extern double RiskPercent = 0.25;        // Risk per trade as % of account equity.
 extern double MaxLot = 0.10;             // Hard volume cap.
@@ -52,6 +52,34 @@ string ResolveSymbol(string raw)
    if(MarketInfo(s, MODE_POINT) > 0) return s;
    return "";
 }
+string ProcessedKey(string id)
+{
+   string safe = id;
+   StringReplace(safe, "-", "_");
+   StringReplace(safe, "/", "_");
+   return "NORA_" + IntegerToString(MagicNumber) + "_" + StringSubstr(safe, 0, 32);
+}
+
+int ResultStatusCode(string status)
+{
+   if(status == "executed") return 1;
+   if(status == "placed") return 2;
+   if(status == "rejected") return 3;
+   if(status == "failed") return 4;
+   if(status == "dry_run") return 5;
+   return 0;
+}
+
+string ResultStatusText(int code)
+{
+   if(code == 1) return "executed";
+   if(code == 2) return "placed";
+   if(code == 3) return "rejected";
+   if(code == 4) return "failed";
+   if(code == 5) return "dry_run";
+   return "";
+}
+
 int FindExistingOrderTicket(string id)
 {
    if(id == "") return -1;
@@ -123,6 +151,8 @@ bool ReportResult(string id, string status, string details)
    lastResultStatus = status;
    lastResultDetails = details;
    lastResultSent = false;
+   int statusCode = ResultStatusCode(status);
+   if(statusCode > 0) GlobalVariableSet(ProcessedKey(id), statusCode);
    string url = BridgeBaseUrl + "/result";
    string body = "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"details\":\"" + details + "\"}";
    char post[], result[];
@@ -185,6 +215,17 @@ void PollBridge()
       if(lastResultId == id && !lastResultSent)
          ReportResult(id, lastResultStatus, lastResultDetails);
       return;
+   }
+   string processedKey = ProcessedKey(id);
+   if(GlobalVariableCheck(processedKey))
+   {
+      string previousStatus = ResultStatusText((int)GlobalVariableGet(processedKey));
+      if(previousStatus != "")
+      {
+         lastProcessedId = id;
+         ReportResult(id, previousStatus, "Recovered previous MT4 result after reconnect; no new order sent");
+         return;
+      }
    }
    int existingTicket = FindExistingOrderTicket(id);
    if(existingTicket > 0)
