@@ -124,11 +124,11 @@ bool ReportResult(string id, string status, string details)
    lastResultDetails = details;
    lastResultSent = false;
    string url = BridgeBaseUrl + "/result";
-   string body = "{\\\"id\\\":\\\"" + id + "\\\",\\\"status\\\":\\\"" + status + "\\\",\\\"details\\\":\\\"" + details + "\\\"}";
+   string body = "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"details\":\"" + details + "\"}";
    char post[], result[];
    int n = StringToCharArray(body, post, 0, WHOLE_ARRAY, CP_UTF8);
    if(n > 0) ArrayResize(post, n - 1);
-   string headers = "Content-Type: application/json\\r\\nAuthorization: Bearer " + BridgeToken + "\\r\\n";
+   string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + BridgeToken + "\r\n";
    string responseHeaders;
    ResetLastError();
    int code = WebRequest("POST", url, headers, 5000, post, result, responseHeaders);
