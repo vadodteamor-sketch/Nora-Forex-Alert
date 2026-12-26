@@ -295,18 +295,23 @@ def check_signal_outcomes(market, df):
         log.error("Outcome tracker save failed; restored in-memory open list and outcome history")
 
 
+def _normalize_mt4_symbol(symbol):
+    """Normalize feed and broker symbol spellings (for example BTC/USD and BTC USD)."""
+    return str(symbol or "").strip().upper().replace("/", "").replace(" ", "").replace("-", "")
+
+
 def mt4_allowed_symbols():
-    """Symbols explicitly approved for the MT4 demo connector; default is EUR/USD only."""
-    configured = os.getenv("MT4_ALLOWED_SYMBOLS", "EUR/USD")
+    """Symbols explicitly approved for the MT4 demo connector."""
+    configured = os.getenv("MT4_ALLOWED_SYMBOLS", "EUR/USD,BTC/USD")
     return {
-        item.strip().upper().replace("/", "")
+        _normalize_mt4_symbol(item)
         for item in configured.split(",")
-        if item.strip()
+        if _normalize_mt4_symbol(item)
     }
 
 
 def mt4_symbol_allowed(symbol):
-    normalized = str(symbol or "").strip().upper().replace("/", "")
+    normalized = _normalize_mt4_symbol(symbol)
     return bool(normalized) and normalized in mt4_allowed_symbols()
 
 
