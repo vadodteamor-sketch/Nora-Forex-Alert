@@ -1,135 +1,384 @@
-//+------------------------------------------------------------------+
-//| Nora MT4 Connector - read-only signal receiver                   |
-//| Does NOT place, modify, or close trades.                          |
-//+------------------------------------------------------------------+
+// Nora MT4 Connector - demo-only execution edition
+// DEMO-FIRST: EnableTrading defaults to false. Attach to ONE EURUSD chart only.
+// Add https://nora-mt5-bridge.onrender.com to MT4:
+// Tools > Options > Expert Advisors > Allow WebRequest for listed URL.
 #property strict
 
-input string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
-input string BridgeToken   = ""; // Enter BRIDGE_API_TOKEN privately in MT4 Inputs
-input int    PollSeconds   = 15;
+extern string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
+extern string BridgeToken = "";
+extern bool EnableTrading = false;       // SAFE DEFAULT: dry-run until explicitly enabled on demo.
+extern double RiskPercent = 0.25;        // Risk per trade as % of account equity.
+extern double MaxLot = 0.10;             // Hard volume cap.
+extern int MaxOpenPositions = 4;         // Positions for this EA's magic number.
+extern int MagicNumber = 26121601;
+extern int PollSeconds = 15;              // Lower polling load on the free database.
+extern int SlippagePoints = 30;
+extern string SymbolSuffix = "";         // Example: ".a" if broker uses EURUSD.a
+extern string AllowedSymbols = "EURUSD"; // Comma-separated; BTCUSD stays alert-only by default.
 
-string LastSignalId = "";
+string lastProcessedId = "";
+string lastResultId = "";
+string lastResultStatus = "";
+string lastResultDetails = "";
+bool lastResultSent = true;
+bool configWarningShown = false;
+datetime lastEmptyQueueLog = 0;
 
 string JsonValue(string json, string key)
 {
    string needle = "\"" + key + "\"";
-   int p = StringFind(json, needle);
+   int p = StringFind(json, needle, 0);
    if(p < 0) return "";
-   p = StringFind(json, ":", p + StringLen(needle));
-   if(p < 0) return "";
+   p += StringLen(needle);
+   while(p < StringLen(json) && StringGetCharacter(json, p) == ' ') p++;
+   if(p >= StringLen(json) || StringGetCharacter(json, p) != ':') return "";
    p++;
-   while(p < StringLen(json) && (StringGetCharacter(json,p)==' ' || StringGetCharacter(json,p)=='\"'))
-      p++;
-   int q = p;
-   while(q < StringLen(json))
+   while(p < StringLen(json) && StringGetCharacter(json, p) == ' ') p++;
+   if(p >= StringLen(json)) return "";
+   if(StringGetCharacter(json, p) == '"')
    {
-      int c = StringGetCharacter(json,q);
-      if(c==',' || c=='}' || c=='\"') break;
-      q++;
+      int e = StringFind(json, "\"", p + 1);
+      if(e < 0) return "";
+      return StringSubstr(json, p + 1, e - p - 1);
    }
-   return StringSubstr(json,p,q-p);
+   int e = p;
+   while(e < StringLen(json) && StringGetCharacter(json, e) != ',' && StringGetCharacter(json, e) != '}' && StringGetCharacter(json, e) != ' ') e++;
+   return StringSubstr(json, p, e - p);
+}
+string ResolveSymbol(string raw)
+{
+   StringReplace(raw, "/", "");
+   string s = raw + SymbolSuffix;
+   if(MarketInfo(s, MODE_POINT) > 0) return s;
+   return "";
+}
+string ProcessedKey(string id)
+{
+   string safe = id;
+   StringReplace(safe, "-", "_");
+   StringReplace(safe, "/", "_");
+   return "NORA_" + IntegerToString(MagicNumber) + "_" + StringSubstr(safe, 0, 32);
 }
 
-void AcknowledgeSignal(string id)
+int ResultStatusCode(string status)
 {
-   string url = BridgeBaseUrl + "/result";
-   string headers = "Authorization: Bearer " + BridgeToken + "\r\n"
-                    + "Content-Type: application/json\r\n";
-   string payload = "{\"id\":\"" + id + "\",\"status\":\"dry_run\","
-                    + "\"details\":\"Displayed in MT4; no order was placed.\"}";
-   char postData[];
-   char result[];
-   string resultHeaders;
-   int count = StringToCharArray(payload, postData, 0, WHOLE_ARRAY, CP_UTF8);
-   if(count > 0) ArrayResize(postData, count - 1);
-   ResetLastError();
-   int status = WebRequest("POST", url, headers, 10000, postData, result, resultHeaders);
-   if(status == 200)
-      Print("Nora signal ", id, " acknowledged as read-only dry_run.");
-   else
-      Print("Nora signal acknowledgement failed. HTTP=", status,
-            " MT4 error=", GetLastError(),
-            " Response=", CharArrayToString(result,0,-1,CP_UTF8));
+   if(status == "executed") return 1;
+   if(status == "placed") return 2;
+   if(status == "rejected") return 3;
+   if(status == "failed") return 4;
+   if(status == "dry_run") return 5;
+   return 0;
 }
 
-void OnInit()
+string ResultStatusText(int code)
 {
-   EventSetTimer(MathMax(5, PollSeconds));
-   Comment("NORA MT4 CONNECTOR\nRead-only mode: no trades will be placed.");
-   Print("Nora MT4 Connector started. Read-only mode.");
+   if(code == 1) return "executed";
+   if(code == 2) return "placed";
+   if(code == 3) return "rejected";
+   if(code == 4) return "failed";
+   if(code == 5) return "dry_run";
+   return "";
 }
 
-void OnDeinit(const int reason)
+int FindExistingOrderTicket(string id)
 {
-   EventKillTimer();
-   Comment("");
-}
+   if(id == "") return -1;
+   string prefix = StringSubstr(id, 0, 24);
 
-void OnTimer()
-{
-   if(StringLen(BridgeToken) < 10)
+   // Check live trades and history. If the result POST was lost after a fill,
+   // report the existing ticket instead of submitting a second order.
+   for(int pool = 0; pool < 2; pool++)
    {
-      Comment("NORA MT4 CONNECTOR\nEnter BridgeToken in EA Inputs.\nRead-only: no trades.");
+      int total = (pool == 0) ? OrdersTotal() : OrdersHistoryTotal();
+      int mode = (pool == 0) ? MODE_TRADES : MODE_HISTORY;
+      for(int i = total - 1; i >= 0; i--)
+      {
+         if(!OrderSelect(i, SELECT_BY_POS, mode)) continue;
+         if(OrderMagicNumber() != MagicNumber) continue;
+         if(StringFind(OrderComment(), prefix, 0) == 0) return OrderTicket();
+      }
+   }
+   return -1;
+}
+
+bool IsAllowedSymbol(string symbol)
+{
+   string normalized = symbol;
+   string allowed = AllowedSymbols;
+   if(SymbolSuffix != "") StringReplace(normalized, SymbolSuffix, "");
+   StringReplace(normalized, "/", "");
+   StringReplace(allowed, " ", "");
+   StringToUpper(normalized);
+   StringToUpper(allowed);
+   return StringFind("," + allowed + ",", "," + normalized + ",", 0) >= 0;
+}
+
+double NormalizeLots(string symbol, double lots)
+{
+   double step = MarketInfo(symbol, MODE_LOTSTEP);
+   double minLot = MarketInfo(symbol, MODE_MINLOT);
+   double maxLot = MathMin(MarketInfo(symbol, MODE_MAXLOT), MaxLot);
+   if(step <= 0 || maxLot < minLot) return 0;
+   lots = MathFloor(lots / step) * step;
+   lots = MathMin(lots, maxLot);
+   if(lots < minLot) return 0;
+   int digits = 2;
+   if(step >= 1.0) digits = 0;
+   else if(step >= 0.1) digits = 1;
+   else if(step >= 0.01) digits = 2;
+   else if(step >= 0.001) digits = 3;
+   else digits = 4;
+   return NormalizeDouble(lots, digits);
+}
+double CalculateLots(string symbol, int type, double entry, double sl,
+                     double &riskMoney, double &lossPerLot, double &rawLots)
+{
+   riskMoney = AccountEquity() * RiskPercent / 100.0;
+   lossPerLot = 0.0;
+   rawLots = 0.0;
+   double tickValue = MarketInfo(symbol, MODE_TICKVALUE);
+   double tickSize = MarketInfo(symbol, MODE_TICKSIZE);
+   if(tickValue <= 0 || tickSize <= 0) return 0;
+   lossPerLot = MathAbs(entry - sl) / tickSize * tickValue;
+   if(lossPerLot <= 0) return 0;
+   rawLots = riskMoney / lossPerLot;
+   return NormalizeLots(symbol, rawLots);
+}
+
+bool ReportResult(string id, string status, string details)
+{
+   lastResultId = id;
+   lastResultStatus = status;
+   lastResultDetails = details;
+   lastResultSent = false;
+   int statusCode = ResultStatusCode(status);
+   if(statusCode > 0)
+   {
+      GlobalVariableSet(ProcessedKey(id), statusCode);
+      GlobalVariableFlush();
+   }
+   string url = BridgeBaseUrl + "/result";
+   string body = "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"details\":\"" + details + "\"}";
+   char post[], result[];
+   int n = StringToCharArray(body, post, 0, WHOLE_ARRAY, CP_UTF8);
+   if(n > 0) ArrayResize(post, n - 1);
+   string headers = "Content-Type: application/json\r\nAuthorization: Bearer " + BridgeToken + "\r\n";
+   string responseHeaders;
+   ResetLastError();
+   int code = WebRequest("POST", url, headers, 5000, post, result, responseHeaders);
+   if(code == 200)
+   {
+      lastResultSent = true;
+      return true;
+   }
+   Print("Nora result report failed. HTTP=", code, " err=", GetLastError(), ". Will retry when queue redelivers.");
+   return false;
+}
+
+void PollBridge()
+{
+   if(StringFind(BridgeBaseUrl, "YOUR-BRIDGE") >= 0 || BridgeToken == "" || StringFind(BridgeToken, "SET_THE_SAME") == 0)
+   {
+      if(!configWarningShown)
+      {
+         Print("Nora bridge NOT configured: check BridgeBaseUrl and BridgeToken in EA Inputs. Token value is never printed.");
+         configWarningShown = true;
+      }
+      return;
+   }
+   char data[], result[];
+   string responseHeaders;
+   string headers = "Authorization: Bearer " + BridgeToken + "\r\n";
+   ResetLastError();
+   int code = WebRequest("GET", BridgeBaseUrl + "/next", headers, 5000, data, result, responseHeaders);
+   if(code != 200)
+   {
+      Print("Nora bridge GET failed: HTTP=", code, " err=", GetLastError());
+      return;
+   }
+   string json = CharArrayToString(result, 0, -1, CP_UTF8);
+   int signalPos = StringFind(json, "\"signal\":", 0);
+   if(signalPos < 0)
+   {
+      if(TimeCurrent() - lastEmptyQueueLog >= 60)
+      {
+         Print("Nora bridge connected: queue is empty; waiting for signal.");
+         lastEmptyQueueLog = TimeCurrent();
+      }
+      return;
+   }
+   int objectStart = StringFind(json, "{", signalPos);
+   if(objectStart < 0) return;
+   int objectEnd = StringFind(json, "}", objectStart);
+   if(objectEnd < 0) return;
+   string signalJson = StringSubstr(json, objectStart, objectEnd-objectStart+1);
+   string id = JsonValue(signalJson, "id");
+   if(id == "") return;
+   if(id == lastProcessedId)
+   {
+      if(lastResultId == id && !lastResultSent)
+         ReportResult(id, lastResultStatus, lastResultDetails);
+      return;
+   }
+   string processedKey = ProcessedKey(id);
+   if(GlobalVariableCheck(processedKey))
+   {
+      string previousStatus = ResultStatusText((int)GlobalVariableGet(processedKey));
+      if(previousStatus != "")
+      {
+         lastProcessedId = id;
+         ReportResult(id, previousStatus, "Recovered previous MT4 result after reconnect; no new order sent");
+         return;
+      }
+   }
+   int existingTicket = FindExistingOrderTicket(id);
+   if(existingTicket > 0)
+   {
+      lastProcessedId = id;
+      ReportResult(id, "executed", "Existing demo order found after reconnect; ticket=" + IntegerToString(existingTicket));
+      return;
+   }
+   string symbol = ResolveSymbol(JsonValue(signalJson, "symbol"));
+   string direction = JsonValue(signalJson, "direction");
+   string timeframe = JsonValue(signalJson, "timeframe");
+   double sl = StrToDouble(JsonValue(signalJson, "stop_loss"));
+   double tp = StrToDouble(JsonValue(signalJson, "take_profit"));
+   datetime issuedAt = (datetime)StrToInteger(JsonValue(signalJson, "issued_at"));
+   if(symbol == "" || (direction != "BUY" && direction != "SELL") || sl <= 0 || tp <= 0)
+   {
+      ReportResult(id, "rejected", "Invalid symbol, direction or SL/TP");
+      lastProcessedId = id;
+      return;
+   }
+   int maxAge = 0;
+   if(timeframe == "5min") maxAge = 900;
+   else if(timeframe == "15min") maxAge = 2100;
+   else if(timeframe == "1h") maxAge = 7200;
+   int age = (int)(TimeGMT() - issuedAt);
+   if(issuedAt <= 0 || maxAge <= 0 || age < -60 || age > maxAge)
+   {
+      ReportResult(id, "rejected", "Stale or invalid signal timestamp; no order sent");
+      lastProcessedId = id;
+      Print("Nora safety block: stale/invalid signal ", id, " age=", age);
+      return;
+   }
+   if(!IsAllowedSymbol(symbol))
+   {
+      ReportResult(id, "rejected", "Symbol is not in AllowedSymbols; no order sent");
+      lastProcessedId = id;
+      return;
+   }
+   if(!EnableTrading)
+   {
+      Print("NORA MT4 DRY RUN: ", id, " ", symbol, " ", direction, " SL=", DoubleToString(sl, Digits), " TP=", DoubleToString(tp, Digits));
+      ReportResult(id, "dry_run", "MT4 connected; EnableTrading=false; no order sent");
+      lastProcessedId = id;
+      return;
+   }
+   if(!IsDemo())
+   {
+      ReportResult(id, "rejected", "Trading blocked: demo account required");
+      lastProcessedId = id;
+      Print("Nora safety block: demo account required.");
+      return;
+   }
+   int openCount = 0;
+   for(int i=OrdersTotal()-1; i>=0; i--)
+   {
+      if(!OrderSelect(i, SELECT_BY_POS, MODE_TRADES)) continue;
+      if(OrderMagicNumber() == MagicNumber && (OrderType() == OP_BUY || OrderType() == OP_SELL)) openCount++;
+   }
+   if(openCount >= MaxOpenPositions)
+   {
+      ReportResult(id, "rejected", "MaxOpenPositions reached");
+      lastProcessedId = id;
+      return;
+   }
+   RefreshRates();
+   double point = MarketInfo(symbol, MODE_POINT);
+   int digits = (int)MarketInfo(symbol, MODE_DIGITS);
+   double price = (direction == "BUY") ? MarketInfo(symbol, MODE_ASK) : MarketInfo(symbol, MODE_BID);
+   sl = NormalizeDouble(sl, digits);
+   tp = NormalizeDouble(tp, digits);
+   if(point <= 0 || price <= 0)
+   {
+      ReportResult(id, "rejected", "Invalid broker quote or point size");
+      lastProcessedId = id;
       return;
    }
 
-   string url = BridgeBaseUrl + "/next";
-   string headers = "Authorization: Bearer " + BridgeToken + "\r\n";
-   char postData[];
-   char result[];
-   string resultHeaders;
-   ArrayResize(postData,0);
-
-   ResetLastError();
-   int status = WebRequest("GET", url, headers, 10000, postData, result, resultHeaders);
-   if(status == -1)
+   // Respect broker stop/freeze distances. If a valid signal level is too close,
+   // widen it to the broker minimum; lot sizing below is recalculated from the
+   // adjusted SL so the configured percentage risk remains the upper bound.
+   double stopLevel = MarketInfo(symbol, MODE_STOPLEVEL);
+   double freezeLevel = MarketInfo(symbol, MODE_FREEZELEVEL);
+   double minStopDistance = (MathMax(stopLevel, freezeLevel) + 2.0) * point;
+   if(minStopDistance < 2.0 * point) minStopDistance = 2.0 * point;
+   if(direction == "BUY")
+   {
+      if(!(sl < price && tp > price))
+      {
+         ReportResult(id, "rejected", "Price moved beyond signal SL/TP geometry");
+         lastProcessedId = id;
+         return;
+      }
+      if(price - sl < minStopDistance) sl = NormalizeDouble(price - minStopDistance, digits);
+      if(tp - price < minStopDistance) tp = NormalizeDouble(price + minStopDistance, digits);
+   }
+   else
+   {
+      if(!(tp < price && sl > price))
+      {
+         ReportResult(id, "rejected", "Price moved beyond signal SL/TP geometry");
+         lastProcessedId = id;
+         return;
+      }
+      if(sl - price < minStopDistance) sl = NormalizeDouble(price + minStopDistance, digits);
+      if(price - tp < minStopDistance) tp = NormalizeDouble(price - minStopDistance, digits);
+   }
+   Print("Nora broker stop check: min_distance=", DoubleToString(minStopDistance, digits),
+         " adjusted_SL=", DoubleToString(sl, digits), " adjusted_TP=", DoubleToString(tp, digits));
+   int orderType = (direction == "BUY") ? OP_BUY : OP_SELL;
+   double riskMoney = 0.0, lossPerLot = 0.0, rawLots = 0.0;
+   double lots = CalculateLots(symbol, orderType, price, sl, riskMoney, lossPerLot, rawLots);
+   if(lots <= 0)
+   {
+      double minLot = MarketInfo(symbol, MODE_MINLOT);
+      double lotStep = MarketInfo(symbol, MODE_LOTSTEP);
+      double tickValue = MarketInfo(symbol, MODE_TICKVALUE);
+      double tickSize = MarketInfo(symbol, MODE_TICKSIZE);
+      string details = StringFormat(
+         "Risk cap: risk=%.2f; raw_lots=%.5f; min_lot=%.5f; lot_step=%.5f; loss_per_lot=%.2f; tick_value=%.5f; tick_size=%.5f",
+         riskMoney, rawLots, minLot, lotStep, lossPerLot, tickValue, tickSize
+      );
+      Print("Nora volume safety block: ", details);
+      ReportResult(id, "rejected", details);
+      lastProcessedId = id;
+      return;
+   }
+   string comment = StringSubstr(id, 0, 30);
+   int ticket = OrderSend(symbol, orderType, lots, price, SlippagePoints, sl, tp, comment, MagicNumber, 0, clrNONE);
+   if(ticket > 0)
+   {
+      lastProcessedId = id;
+      ReportResult(id, "executed", "Demo order opened; ticket=" + IntegerToString(ticket));
+      Print("Nora demo order opened. Ticket=", ticket, " lots=", lots);
+   }
+   else
    {
       int err = GetLastError();
-      Comment("NORA MT4 CONNECTOR\nWebRequest failed: ", err,
-              "\nAllow this URL in MT4: Tools > Options > Expert Advisors.");
-      Print("Nora WebRequest failed. MT4 error=",err);
-      return;
+      lastProcessedId = id;
+      ReportResult(id, "failed", "OrderSend failed; error=" + IntegerToString(err));
+      Print("Nora OrderSend failed. Error=", err);
    }
-
-   string body = CharArrayToString(result,0,-1,CP_UTF8);
-   if(status != 200)
-   {
-      Comment("NORA MT4 CONNECTOR\nServer HTTP: ",status,
-              "\nRead-only; no trades will be placed.");
-      Print("Nora bridge HTTP ",status,": ",body);
-      return;
-   }
-
-   int signalPos = StringFind(body,"\"signal\"");
-   int nullPos = StringFind(body,"null",signalPos);
-   int objectPos = StringFind(body,"{",signalPos);
-   if(signalPos < 0 || (nullPos >= 0 && (objectPos < 0 || nullPos < objectPos)))
-   {
-      Comment("NORA MT4 CONNECTOR\nConnected. No pending signal.\nRead-only mode.");
-      return;
-   }
-
-   string id = JsonValue(body,"id");
-   if(id == "" || id == LastSignalId) return;
-
-   string symbol = JsonValue(body,"symbol");
-   string timeframe = JsonValue(body,"timeframe");
-   string direction = JsonValue(body,"direction");
-   string entry = JsonValue(body,"entry");
-   string sl = JsonValue(body,"stop_loss");
-   string tp = JsonValue(body,"take_profit");
-
-   string message = "NORA SIGNAL (MT4 - READ ONLY)\n"
-      + "ID: " + id + "\n"
-      + symbol + " | " + timeframe + "\n"
-      + direction + "\n"
-      + "Entry: " + entry + "\n"
-      + "SL: " + sl + "\n"
-      + "TP: " + tp + "\n"
-      + "No order was placed.";
-   Comment(message);
-   Alert(message);
-   Print(message);
-   LastSignalId = id;
-   AcknowledgeSignal(id);
 }
+int OnInit()
+{
+   if(PollSeconds < 2) return(INIT_PARAMETERS_INCORRECT);
+   EventSetTimer(PollSeconds);
+   bool configured = (StringFind(BridgeBaseUrl, "YOUR-BRIDGE") < 0 && BridgeToken != "" && StringFind(BridgeToken, "SET_THE_SAME") != 0);
+   Print("Nora MT4 Bridge initialized. EnableTrading=", EnableTrading, " (false=dry-run), Bridge settings configured=", configured, ". Allow WebRequest for ", BridgeBaseUrl);
+   return(INIT_SUCCEEDED);
+}
+void OnDeinit(const int reason) { EventKillTimer(); }
+void OnTimer() { PollBridge(); }

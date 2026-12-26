@@ -48,6 +48,7 @@ last_scan_completed_at = None
 last_scan_errors = []
 scan_cycle_count = 0
 status_lock = threading.Lock()
+mt5_notification_lock = threading.Lock()
 
 def state_payload():
     return {
@@ -91,6 +92,10 @@ def load_signal_state():
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS nora_mt5_queue_pending_idx
                     ON nora_mt5_queue (status, created_at)
+                """)
+                conn.execute("""
+                    ALTER TABLE nora_mt5_queue
+                    ADD COLUMN IF NOT EXISTS notification_pending BOOLEAN NOT NULL DEFAULT FALSE
                 """)
                 row = conn.execute(
                     "SELECT payload FROM nora_signal_state WHERE id = 1"
@@ -261,7 +266,7 @@ def check_signal_outcomes(market, df):
                 f"Stop Loss: {float(item['stop_loss']):.5f}\n"
                 f"Take Profit: {float(item['take_profit']):.5f}\n"
                 f"Result candle (Iran / Tehran): {outcome_tehran}\n"
-                "Result detected from closed candle data."
+                "Signal-level outcome from closed candles; not an MT4 fill or broker P/L."
             )
             if send_telegram(result):
                 outcome_history.append({
@@ -290,10 +295,89 @@ def check_signal_outcomes(market, df):
         log.error("Outcome tracker save failed; restored in-memory open list and outcome history")
 
 
+def mt4_allowed_symbols():
+    """Symbols explicitly approved for the MT4 demo connector; default is EUR/USD only."""
+    configured = os.getenv("MT4_ALLOWED_SYMBOLS", "EUR/USD")
+    return {
+        item.strip().upper().replace("/", "")
+        for item in configured.split(",")
+        if item.strip()
+    }
+
+
+def mt4_symbol_allowed(symbol):
+    normalized = str(symbol or "").strip().upper().replace("/", "")
+    return bool(normalized) and normalized in mt4_allowed_symbols()
+
+
+def format_mt5_result_notification(signal_id, payload, result):
+    status = str(result.get("status", "unknown")).lower()
+    labels = {
+        "executed": "DEMO ORDER OPENED",
+        "placed": "ORDER ACCEPTED; FILL NOT CONFIRMED",
+        "rejected": "ORDER REJECTED; NO TRADE",
+        "failed": "ORDER FAILED; NO CONFIRMED TRADE",
+        "dry_run": "DRY RUN; NO ORDER SENT",
+    }
+    return (
+        "NORA MT4 DEMO EXECUTION\n\n"
+        f"Signal: #{signal_id}\n"
+        f"Market: {payload.get('symbol', 'unknown')}\n"
+        f"Timeframe: {payload.get('timeframe', 'unknown')}\n"
+        f"Status: {labels.get(status, status.upper())}\n"
+        f"Details: {str(result.get('details', ''))[:350]}\n"
+        "Demo account only. This notice is not a profit/loss statement."
+    )
+
+
+def notify_pending_mt5_results(limit=20):
+    """Deliver persisted MT4 execution results to Telegram; retry until acknowledged."""
+    if not DATABASE_URL or not BOT_TOKEN or not CHAT_ID:
+        return 0
+    try:
+        import psycopg
+        sent = 0
+        with mt5_notification_lock:
+            with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                rows = conn.execute("""
+                    SELECT signal_id, payload, result
+                    FROM nora_mt5_queue
+                    WHERE result IS NOT NULL AND notification_pending = TRUE
+                    ORDER BY updated_at ASC
+                    LIMIT %s
+                """, (limit,)).fetchall()
+            for signal_id, payload, result in rows:
+                if not isinstance(payload, dict):
+                    payload = json.loads(payload)
+                if not isinstance(result, dict):
+                    result = json.loads(result)
+                message = format_mt5_result_notification(signal_id, payload, result)
+                if not send_telegram(message):
+                    log.error("MT4 result Telegram delivery failed; will retry | signal=%s", signal_id)
+                    break
+                with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
+                    conn.execute("""
+                        UPDATE nora_mt5_queue
+                        SET notification_pending = FALSE
+                        WHERE signal_id = %s AND notification_pending = TRUE
+                    """, (signal_id,))
+                sent += 1
+                log.info("MT4 execution result notified on Telegram | signal=%s status=%s",
+                         signal_id, result.get("status", "unknown"))
+        return sent
+    except Exception:
+        log.exception("MT4 result notification worker failed; pending results will be retried")
+        return 0
+
+
 def forward_signal_to_mt5_bridge(tracked):
-    """Queue a read-only signal for the MT4 connector; this never places an order."""
+    """Queue only explicitly allowed symbols for the MT4 demo connector."""
     if os.getenv("MT4_SIGNAL_QUEUE_ENABLED", "true").strip().lower() not in ("1", "true", "yes", "on"):
         log.info("MT4 signal queue is disabled by configuration | signal #%s", tracked.get("number"))
+        return False
+    if not mt4_symbol_allowed(tracked.get("symbol")):
+        log.info("MT4 route skipped: symbol is not in MT4_ALLOWED_SYMBOLS | signal #%s symbol=%s",
+                 tracked.get("number"), tracked.get("symbol"))
         return False
     bridge_url = os.getenv("BRIDGE_URL", "").rstrip("/")
     bridge_token = os.getenv("BRIDGE_API_TOKEN", "")
@@ -654,8 +738,7 @@ def format_signal(market, signal):
         f"Stop Loss estimate: {signal['stop_loss']:.{price_digits}f}\n"
         f"Take Profit estimate: {signal['take_profit']:.{price_digits}f}\n"
         f"Candle time (Iran / Tehran): {candle_iran}\n"
-        "Experimental alert only. Levels are estimates, not guarantees. "
-        "No automatic trading."
+        "Experimental signal only. Levels are estimates; MT4 demo execution is separate and broker acceptance is not guaranteed."
     )
 
 
@@ -742,6 +825,7 @@ def bot_loop():
             log.error("Nora scan paused because durable state is not ready")
             time.sleep(60)
             continue
+        notify_pending_mt5_results()
         # Retry any still-fresh tracked signals that may have missed the bridge
         # during a temporary network outage. The queue's primary key makes this
         # safe and idempotent even if the previous POST succeeded but its reply was lost.
@@ -1081,6 +1165,8 @@ class HealthHandler(BaseHTTPRequestHandler):
                 required = ("id", "symbol", "timeframe", "direction", "entry", "stop_loss", "take_profit", "issued_at")
                 if any(key not in data for key in required):
                     return self._mt5_send(400, {"error": "missing_fields"})
+                if not mt4_symbol_allowed(data.get("symbol")):
+                    return self._mt5_send(422, {"error": "symbol_not_allowed_for_mt4_demo"})
                 max_age = {"5min": 900, "15min": 2100, "1h": 7200}
                 if data["timeframe"] not in max_age:
                     return self._mt5_send(400, {"error": "unsupported_timeframe"})
@@ -1125,14 +1211,23 @@ class HealthHandler(BaseHTTPRequestHandler):
             with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
                 row = conn.execute("""
                     UPDATE nora_mt5_queue
-                    SET status = 'completed', result = %s::jsonb,
+                    SET status = %s, result = %s::jsonb, notification_pending = TRUE,
                         lease_until = NULL, updated_at = NOW()
-                    WHERE signal_id = %s
+                    WHERE signal_id = %s AND result IS NULL
                     RETURNING signal_id
-                """, (json.dumps(result_payload), signal_id)).fetchone()
-            if not row:
-                return self._mt5_send(404, {"error": "signal_not_found"})
-            return self._mt5_send(200, {"recorded": True})
+                """, (status, json.dumps(result_payload), signal_id)).fetchone()
+                if not row:
+                    existing = conn.execute(
+                        "SELECT signal_id FROM nora_mt5_queue WHERE signal_id = %s",
+                        (signal_id,),
+                    ).fetchone()
+                    if not existing:
+                        return self._mt5_send(404, {"error": "signal_not_found"})
+                    return self._mt5_send(200, {"recorded": True, "duplicate": True})
+            # Persist first, notify second. If Telegram is unavailable, the
+            # scanner worker retries because notification_sent_at stays NULL.
+            notify_pending_mt5_results()
+            return self._mt5_send(200, {"recorded": True, "duplicate": False})
         except Exception:
             log.exception("MT5 durable queue write failed")
             return self._mt5_send(503, {"error": "queue_unavailable"})
