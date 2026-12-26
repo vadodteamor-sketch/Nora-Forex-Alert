@@ -935,6 +935,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                     if self.path == "/mt5/next":
                         with conn.transaction():
                             # Expire stale queue entries before selecting a signal.
+                            allowed_symbols = sorted(mt4_allowed_symbols())
                             conn.execute("""
                                 UPDATE nora_mt5_queue
                                 SET status = 'expired', lease_until = NULL, updated_at = NOW()
@@ -948,11 +949,20 @@ class HealthHandler(BaseHTTPRequestHandler):
                                           ELSE 0
                                         END
                             """)
+                            # Also expire previously queued symbols that are no longer
+                            # explicitly allowed for this MT4 demo connector.
+                            conn.execute("""
+                                UPDATE nora_mt5_queue
+                                SET status = 'expired', lease_until = NULL, updated_at = NOW()
+                                WHERE status IN ('pending', 'claimed')
+                                  AND UPPER(REPLACE(COALESCE(payload->>'symbol', ''), '/', '')) <> ALL(%s)
+                            """, (allowed_symbols,))
                             row = conn.execute("""
                                 SELECT signal_id, payload
                                 FROM nora_mt5_queue
                                 WHERE (status = 'pending'
                                    OR (status = 'claimed' AND lease_until <= NOW()))
+                                  AND UPPER(REPLACE(COALESCE(payload->>'symbol', ''), '/', '')) = ANY(%s)
                                   AND COALESCE((payload->>'issued_at')::double precision, 0)
                                       >= EXTRACT(EPOCH FROM NOW()) -
                                         CASE payload->>'timeframe'
@@ -964,7 +974,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                                 ORDER BY created_at ASC
                                 FOR UPDATE SKIP LOCKED
                                 LIMIT 1
-                            """).fetchone()
+                            """, (allowed_symbols,)).fetchone()
                             payload = None
                             if row:
                                 conn.execute("""
