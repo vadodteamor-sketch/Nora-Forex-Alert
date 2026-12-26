@@ -327,12 +327,12 @@ def format_mt5_result_notification(signal_id, payload, result):
         "dry_run": "DRY RUN; NO ORDER SENT",
     }
     return (
-        "NORA MT4 DEMO EXECUTION\\n\\n"
-        f"Signal: #{signal_id}\\n"
-        f"Market: {payload.get('symbol', 'unknown')}\\n"
-        f"Timeframe: {payload.get('timeframe', 'unknown')}\\n"
-        f"Status: {labels.get(status, status.upper())}\\n"
-        f"Details: {str(result.get('details', ''))[:350]}\\n"
+        "NORA MT4 DEMO EXECUTION\n\n"
+        f"Signal: #{signal_id}\n"
+        f"Market: {payload.get('symbol', 'unknown')}\n"
+        f"Timeframe: {payload.get('timeframe', 'unknown')}\n"
+        f"Status: {labels.get(status, status.upper())}\n"
+        f"Details: {str(result.get('details', ''))[:350]}\n"
         "Demo account only. This notice is not a profit/loss statement."
     )
 
