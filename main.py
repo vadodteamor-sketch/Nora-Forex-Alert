@@ -321,7 +321,9 @@ def forward_signal_to_mt5_bridge(tracked):
             "entry": tracked["entry"],
             "stop_loss": tracked["stop_loss"],
             "take_profit": tracked["take_profit"],
-            "issued_at": int(candle_time.timestamp()),
+            # issued_at is handoff time; candle time remains the stable signal identity.
+            # Freshness is checked above before enqueueing, while MT4 checks queue age from handoff.
+            "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
         # The alert service and MT4 bridge run in different Render regions.
         # Free instances can take longer than the old 8-second timeout to wake.
