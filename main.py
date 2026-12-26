@@ -302,7 +302,7 @@ def _normalize_mt4_symbol(symbol):
 
 def mt4_allowed_symbols():
     """Symbols explicitly approved for the MT4 demo connector."""
-    configured = os.getenv("MT4_ALLOWED_SYMBOLS", "EUR/USD,BTC/USD")
+    configured = os.getenv("MT4_ALLOWED_SYMBOLS", "EUR/USD")
     return {
         _normalize_mt4_symbol(item)
         for item in configured.split(",")
