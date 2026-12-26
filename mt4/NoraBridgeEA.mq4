@@ -50,10 +50,20 @@ string ResolveSymbol(string raw)
 bool AlreadyProcessed(string id)
 {
    if(id == "" || id == lastProcessedId) return true;
-   for(int i=OrdersTotal()-1; i>=0; i--)
+   string prefix = StringSubstr(id, 0, 24);
+
+   // Check both live trades and account history. A broker may append text to
+   // order comments, and a closed order must never be replayed after an EA restart.
+   for(int pool = 0; pool < 2; pool++)
    {
-      if(!OrderSelect(i, SELECT_BY_POS, MODE_TRADES)) continue;
-      if(OrderMagicNumber() == MagicNumber && OrderComment() == StringSubstr(id, 0, 30)) return true;
+      int total = (pool == 0) ? OrdersTotal() : OrdersHistoryTotal();
+      int mode = (pool == 0) ? MODE_TRADES : MODE_HISTORY;
+      for(int i = total - 1; i >= 0; i--)
+      {
+         if(!OrderSelect(i, SELECT_BY_POS, mode)) continue;
+         if(OrderMagicNumber() != MagicNumber) continue;
+         if(StringFind(OrderComment(), prefix, 0) == 0) return true;
+      }
    }
    return false;
 }
