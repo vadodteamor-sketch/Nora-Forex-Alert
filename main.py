@@ -95,14 +95,7 @@ def load_signal_state():
                 """)
                 conn.execute("""
                     ALTER TABLE nora_mt5_queue
-                    ADD COLUMN IF NOT EXISTS notification_sent_at TIMESTAMPTZ
-                """)
-                # Existing results predate Telegram execution notices; do not
-                # replay old account history after this migration.
-                conn.execute("""
-                    UPDATE nora_mt5_queue
-                    SET notification_sent_at = NOW()
-                    WHERE result IS NOT NULL AND notification_sent_at IS NULL
+                    ADD COLUMN IF NOT EXISTS notification_pending BOOLEAN NOT NULL DEFAULT FALSE
                 """)
                 row = conn.execute(
                     "SELECT payload FROM nora_signal_state WHERE id = 1"
@@ -349,7 +342,7 @@ def notify_pending_mt5_results(limit=20):
                 rows = conn.execute("""
                     SELECT signal_id, payload, result
                     FROM nora_mt5_queue
-                    WHERE result IS NOT NULL AND notification_sent_at IS NULL
+                    WHERE result IS NOT NULL AND notification_pending = TRUE
                     ORDER BY updated_at ASC
                     LIMIT %s
                 """, (limit,)).fetchall()
@@ -365,8 +358,8 @@ def notify_pending_mt5_results(limit=20):
                 with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
                     conn.execute("""
                         UPDATE nora_mt5_queue
-                        SET notification_sent_at = NOW()
-                        WHERE signal_id = %s AND notification_sent_at IS NULL
+                        SET notification_pending = FALSE
+                        WHERE signal_id = %s AND notification_pending = TRUE
                     """, (signal_id,))
                 sent += 1
                 log.info("MT4 execution result notified on Telegram | signal=%s status=%s",
@@ -1218,7 +1211,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
                 row = conn.execute("""
                     UPDATE nora_mt5_queue
-                    SET status = %s, result = %s::jsonb,
+                    SET status = %s, result = %s::jsonb, notification_pending = TRUE,
                         lease_until = NULL, updated_at = NOW()
                     WHERE signal_id = %s AND result IS NULL
                     RETURNING signal_id
