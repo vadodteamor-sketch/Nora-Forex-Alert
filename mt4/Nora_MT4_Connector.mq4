@@ -117,7 +117,8 @@ double NormalizeLots(string symbol, double lots)
 {
    double step = MarketInfo(symbol, MODE_LOTSTEP);
    double minLot = MarketInfo(symbol, MODE_MINLOT);
-   double maxLot = MathMin(MarketInfo(symbol, MODE_MAXLOT), MaxLot);
+   // Hard cap: configuration can lower volume, never raise it above 0.10 lot.
+   double maxLot = MathMin(MarketInfo(symbol, MODE_MAXLOT), MathMin(MaxLot, 0.10));
    if(step <= 0 || maxLot < minLot) return 0;
    lots = MathFloor(lots / step) * step;
    lots = MathMin(lots, maxLot);
@@ -133,7 +134,12 @@ double NormalizeLots(string symbol, double lots)
 double CalculateLots(string symbol, int type, double entry, double sl,
                      double &riskMoney, double &lossPerLot, double &rawLots)
 {
-   riskMoney = AccountEquity() * RiskPercent / 100.0;
+   // Hard cap at 0.25% risk per trade. Users may choose a lower percentage,
+   // but changing the input cannot increase risk above the system ceiling.
+   double effectiveRiskPercent = MathMin(MathMax(RiskPercent, 0.0), 0.25);
+   if(RiskPercent > 0.25)
+      Print("Nora risk input capped at 0.25%; requested=", DoubleToString(RiskPercent, 2));
+   riskMoney = AccountEquity() * effectiveRiskPercent / 100.0;
    lossPerLot = 0.0;
    rawLots = 0.0;
    double tickValue = MarketInfo(symbol, MODE_TICKVALUE);
@@ -288,7 +294,8 @@ void PollBridge()
       if(!OrderSelect(i, SELECT_BY_POS, MODE_TRADES)) continue;
       if(OrderMagicNumber() == MagicNumber && (OrderType() == OP_BUY || OrderType() == OP_SELL)) openCount++;
    }
-   if(openCount >= MaxOpenPositions)
+   int effectiveMaxPositions = (int)MathMin(MaxOpenPositions, 4);
+   if(openCount >= effectiveMaxPositions)
    {
       ReportResult(id, "rejected", "MaxOpenPositions reached");
       lastProcessedId = id;
@@ -374,8 +381,10 @@ void PollBridge()
 }
 int OnInit()
 {
-   if(PollSeconds < 2) return(INIT_PARAMETERS_INCORRECT);
-   EventSetTimer(PollSeconds);
+   int effectivePollSeconds = (int)MathMax(PollSeconds, 15);
+   if(PollSeconds < 15)
+      Print("Nora poll interval raised to 15 seconds to protect the free database.");
+   EventSetTimer(effectivePollSeconds);
    bool configured = (StringFind(BridgeBaseUrl, "YOUR-BRIDGE") < 0 && BridgeToken != "" && StringFind(BridgeToken, "SET_THE_SAME") != 0);
    Print("Nora MT4 Bridge initialized. EnableTrading=", EnableTrading, " (false=dry-run), Bridge settings configured=", configured, ". Allow WebRequest for ", BridgeBaseUrl);
    return(INIT_SUCCEEDED);
