@@ -1,12 +1,12 @@
 // Nora MT4 Connector - demo-only execution edition
-// DEMO-FIRST: EnableTrading defaults to false. Attach to one chart; signals route by broker symbol.
+// DEMO AUTO-TRADING: enabled by default; IsDemo() guard blocks every non-demo account. Attach to one chart; signals route by broker symbol.
 // Add https://nora-mt5-bridge.onrender.com to MT4:
 // Tools > Options > Expert Advisors > Allow WebRequest for listed URL.
 #property strict
 
 extern string BridgeBaseUrl = "https://nora-mt5-bridge.onrender.com";
 extern string BridgeToken = "";
-extern bool EnableTrading = false;       // SAFE DEFAULT: dry-run until explicitly enabled on demo.
+extern bool EnableTrading = true;        // DEMO AUTO-TRADING: IsDemo() guard blocks every non-demo account.
 extern double RiskPercent = 0.25;        // Risk per trade as % of account equity.
 extern double MaxLot = 0.10;             // Hard volume cap.
 extern int MaxOpenPositions = 4;         // Positions for this EA's magic number.
