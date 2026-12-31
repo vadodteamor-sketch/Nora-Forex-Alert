@@ -280,7 +280,10 @@ void PollBridge()
    if(timeframe == "5min") maxAge = 900;
    else if(timeframe == "15min") maxAge = 2100;
    else if(timeframe == "1h") maxAge = 7200;
-   int age = (int)(TimeGMT() - issuedAt);
+   // Use bridge UTC time, not the Windows PC clock.
+   datetime serverNow = (datetime)StrToInteger(JsonValue(json, "server_time_utc"));
+   if(serverNow <= 0) serverNow = TimeGMT(); // compatibility with older bridge responses
+   int age = (int)(serverNow - issuedAt);
    if(issuedAt <= 0 || maxAge <= 0 || age < -60 || age > maxAge)
    {
       ReportResult(id, "rejected", "Stale or invalid signal timestamp; no order sent");
