@@ -992,7 +992,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                                 """, (row[0],))
                                 payload = row[1] if isinstance(row[1], dict) else json.loads(row[1])
                                 payload["id"] = row[0]
-                        return self._mt5_send(200, {"signal": payload})
+                        return self._mt5_send(200, {"signal": payload, "server_time_utc": int(time.time())})
                     if self.path == "/mt5/results":
                         rows = conn.execute("""
                             SELECT signal_id, status, result, updated_at
